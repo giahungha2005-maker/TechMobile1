@@ -1,6 +1,6 @@
-# Xác thực OTP và thanh toán ngân hàng demo (16/12/2026)
+# Xác thực OTP, khôi phục mật khẩu và thanh toán ngân hàng demo (16/12/2026)
 
-Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP qua email khi đăng ký/đăng nhập, và thanh toán `BANK_DEMO` qua ngân hàng **giả lập** TechBank Sandbox. Phần thêm không đổi schema cũ và không migration `db.json`.
+Tài liệu mô tả OTP qua email khi đăng ký/đăng nhập/khôi phục mật khẩu và thanh toán `BANK_DEMO` qua ngân hàng **giả lập** TechBank Sandbox. OTP và quyền đặt lại mật khẩu chỉ giữ trong bộ nhớ; không đổi schema và không migration `db.json`.
 
 ## 1. OTP đăng ký / đăng nhập
 
@@ -26,7 +26,7 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
 | `POST /auth/register` (cũ) | Khi bật OTP đăng ký thì trả 410, để không có đường tạo tài khoản bỏ qua bước xác thực email |
 | `POST /auth/login` | Sai mật khẩu thì 401, không gửi mã. Đúng mật khẩu và OTP đang bật thì trả `{ otpRequired, challengeId, maskedTo, ... }`, chưa cấp token |
 | `POST /auth/login/verify` | Kiểm tra lại tài khoản có bị khóa không rồi mới tạo phiên |
-| `POST /auth/otp/resend` | `{ challengeId, purpose: 'register' \| 'login' }` |
+| `POST /auth/otp/resend` | `{ challengeId, purpose: 'register' \| 'login' \| 'password-reset' }`; khôi phục mật khẩu chờ 60 giây giữa các lần gửi |
 
 **Cấu hình:** `createApp(store, options)` mặc định **tắt** OTP, để test và fixture cũ giữ nguyên hành vi. `npm run server` bật theo biến môi trường:
 
@@ -45,7 +45,16 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
 
 Không ghi các biến bí mật vào Git. Gmail API sử dụng HTTPS, không cần domain riêng; OAuth consent screen ở chế độ Testing có thể làm refresh token hết hạn sau 7 ngày. Cấu hình Render được hướng dẫn tại [`RENDER_DEPLOY.md`](./RENDER_DEPLOY.md).
 
-## 2. Mật khẩu và hồ sơ
+## 2. Quên mật khẩu
+
+- Trang đăng nhập có liên kết tới `/forgot-password`.
+- `POST /auth/password-reset/start` luôn trả cùng thông báo và cấu trúc phản hồi, không trả email đã che hoặc thông tin tài khoản. Nếu email không tồn tại, challenge giả không gắn user được tạo nhưng không gửi thư; vì vậy API không xác nhận email nào có tài khoản.
+- OTP khôi phục dùng Gmail API/OAuth hiện có, hết hạn sau 5 phút, tối đa 5 lần nhập sai, chờ 60 giây khi gửi lại; mã cũ mất hiệu lực khi gửi lại. OTP được hash trong bộ nhớ và không dùng lại được sau xác thực.
+- `POST /auth/password-reset/verify` chỉ sau OTP hợp lệ mới cấp quyền đặt lại mật khẩu ngẫu nhiên, có hạn 10 phút; server chỉ lưu hash quyền này.
+- `POST /auth/password-reset/complete` bắt buộc quyền hợp lệ, kiểm tra mật khẩu mới/nhập lại ở backend, hash bằng scrypt rồi lưu qua transaction. Quyền chỉ dùng một lần; các phiên đăng nhập đang hoạt động của user bị thu hồi.
+- OTP chưa đúng, hết hạn, gửi lại quá sớm, thiếu quyền đặt lại hoặc dùng lại quyền đều bị backend từ chối. Frontend chỉ chuyển sang bước nhập mật khẩu sau xác thực thành công.
+
+## 3. Mật khẩu và hồ sơ
 
 - `server/passwords.cjs` băm mật khẩu bằng scrypt có salt (không thêm dependency).
 - Mật khẩu demo cũ dạng chữ thường vẫn đăng nhập được, và được băm lại ở lần đăng nhập thành công đầu tiên khi chạy `npm run server`. Tùy chọn này là `upgradeLegacyPasswords` và tắt trong `createApp` mặc định, vì test yêu cầu thao tác đăng nhập không ghi dữ liệu.
@@ -54,7 +63,7 @@ Không ghi các biến bí mật vào Git. Gmail API sử dụng HTTPS, không c
   - Đặt mật khẩu mới thì luôn được băm.
 - `PUT /auth/profile`: đổi email hoặc mật khẩu phải gửi kèm `currentPassword` đúng. Đổi email thì đặt lại `emailVerifiedAt = null`.
 
-## 3. Thanh toán `BANK_DEMO` qua TechBank Sandbox
+## 4. Thanh toán `BANK_DEMO` qua TechBank Sandbox
 
 TechBank Sandbox là ngân hàng **hư cấu**, ghi rõ "NGÂN HÀNG GIẢ LẬP". Không dùng tên, logo hay giao diện của ngân hàng thật, và chỉ nhận các tài khoản trong `server/sandbox-bank.seed.json`. Trang thanh toán luôn hiện cảnh báo không nhập thông tin ngân hàng thật.
 
@@ -99,14 +108,14 @@ Checkout (BANK_DEMO) → place: đơn pending, unpaid
 - **Báo cáo:** `paymentHistory.action = 'sandbox-bank-demo-payment'`, nên `reports.cjs` gắn cờ `demo` cho khoản này.
 - **Dữ liệu ngân hàng:** số dư, phiên và giao dịch của ngân hàng demo nằm trong bộ nhớ và reset khi restart. Trạng thái paid của đơn thì được lưu trong `db.json`.
 
-## 4. Kiểm thử
+## 5. Kiểm thử
 
-- `npm test`: `tests/auth-otp.test.cjs` và `tests/payment.test.cjs`, cùng toàn bộ test cũ.
+- `npm test`: `tests/auth-otp.test.cjs`, `tests/forgot-password.test.cjs` và `tests/payment.test.cjs`, cùng toàn bộ test cũ.
 - `npm run server:test` + `npm run dev` + `pytest -v`: xem `Testing_README.md`.
 
-## 5. Hạn chế còn lại
+## 6. Hạn chế còn lại
 
 - **OTP:** OTP email của `npm run server` được gửi qua Gmail API; cần OAuth client và refresh token. OTP ngân hàng demo không gửi SMS thật và mã được ghi vào log server.
 - **Phạm vi phiên:** phiên OTP, phiên đăng nhập và dữ liệu ngân hàng demo mất khi restart server.
 - **Hoàn tiền:** `refundStatus: 'pending'` chỉ là ghi nhận; chưa có màn hình xử lý hoàn tiền.
-- **Giới hạn tần suất:** chưa có rate limit theo IP; mới chỉ giới hạn theo phiên OTP và theo tài khoản ngân hàng.
+- **Giới hạn tần suất:** chưa có rate limit theo IP cho đăng nhập/đăng ký/khôi phục; OTP giới hạn theo challenge và ngân hàng demo giới hạn theo tài khoản. Cần rate limit theo IP/email nếu mở dịch vụ công khai rộng rãi.

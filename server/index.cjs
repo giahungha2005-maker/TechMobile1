@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { randomBytes } = require('node:crypto')
+const { randomBytes, createHash } = require('node:crypto')
 const jsonServer = require('json-server')
 const { createStore } = require('./store.cjs')
 const domain = require('./domain.cjs')
@@ -15,11 +15,13 @@ const { same, requireThat, staff, admin, id, command, projectProducts } = domain
 
 const safeUser = user => Object.fromEntries(Object.entries(user).filter(([key]) => key !== 'password'))
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const PASSWORD_RESET_MESSAGE = 'Nếu email thuộc tài khoản đã đăng ký, mã xác thực sẽ được gửi tới địa chỉ đó.'
 const requirePassword = value => requireThat(typeof value === 'string' && value.length >= 6 && value.length <= 128 && !isHashed(value), 'Mật khẩu cần từ 6 đến 128 ký tự')
+const hashResetToken = token => createHash('sha256').update(token).digest('hex')
 // options.otp mặc định TẮT để các test/fixture cũ gọi createApp(store) giữ nguyên hành vi.
 // server/index.cjs (npm run server) bật OTP theo biến môi trường, xem cuối file.
 function createApp(store, options = {}) {
-  const app = jsonServer.create(), sessions = new Map()
+  const app = jsonServer.create(), sessions = new Map(), passwordResetGrants = new Map()
   const otpMode = { register: false, login: 'off', ...options.otp }
   const mailer = options.mailer || createDemoMailer({ log: options.logOtp ?? false })
   const otp = options.otpService || createOtpService({ mailer, ...options.otpConfig })
@@ -57,6 +59,16 @@ function createApp(store, options = {}) {
   })
   const handler = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next)
   const authenticated = req => { requireThat(req.actor, 'Vui lòng đăng nhập lại', 401); return req.actor }
+  const resetGrant = token => {
+    const key = typeof token === 'string' ? hashResetToken(token) : ''
+    const grant = passwordResetGrants.get(key)
+    if (grant && grant.expiresAt <= Date.now()) passwordResetGrants.delete(key)
+    return grant && grant.expiresAt > Date.now() ? { key, ...grant } : null
+  }
+  const sweepPasswordResetGrants = () => {
+    const now = Date.now()
+    for (const [key, grant] of passwordResetGrants) if (grant.expiresAt <= now || grant.used) passwordResetGrants.delete(key)
+  }
   const transact = (req, action, payload, apply) => {
     const actor = authenticated(req)
     return store.transact(actor, req.headers['idempotency-key'] || id(), action, payload, db => {
@@ -86,8 +98,99 @@ function createApp(store, options = {}) {
     res.json(otp.consume(challenge, createSession(user)))
   }))
   app.post('/auth/otp/resend', handler(async (req, res) => {
-    requireThat(['register', 'login'].includes(req.body.purpose), 'Yêu cầu gửi lại mã không hợp lệ')
-    res.json(await otp.resend(req.body.challengeId, req.body.purpose))
+    requireThat(['register', 'login', 'password-reset'].includes(req.body.purpose), 'Yêu cầu gửi lại mã không hợp lệ')
+    const challenge = await otp.resend(req.body.challengeId, req.body.purpose)
+    if (req.body.purpose === 'password-reset') {
+      const { challengeId, purpose, expiresIn, resendAfter, attemptsLeft } = challenge
+      const safeChallenge = { challengeId, purpose, expiresIn, resendAfter, attemptsLeft }
+      return res.json({ message: PASSWORD_RESET_MESSAGE, ...safeChallenge })
+    }
+    res.json(challenge)
+  }))
+  app.post('/auth/password-reset/start', handler(async (req, res) => {
+    sweepPasswordResetGrants()
+    const email = String(req.body.email || '').trim().toLowerCase()
+    const validEmail = EMAIL.test(email)
+    const user = validEmail ? store.state.users.find(entry => String(entry.email || '').trim().toLowerCase() === email) : null
+    const recipient = validEmail ? email : `invalid-${randomBytes(8).toString('hex')}@invalid.local`
+    const challengeOptions = {
+      purpose: 'password-reset',
+      to: recipient,
+      key: recipient,
+      data: user ? { userId: String(user.id) } : {},
+      ttlMs: 5 * 60 * 1000,
+      maxAttempts: 5,
+      resendCooldownMs: 60 * 1000,
+      sendEmail: Boolean(user)
+    }
+    let challenge
+    try {
+      challenge = await otp.issue(challengeOptions)
+    } catch {
+      console.error('[password-reset] Email delivery failed')
+      challenge = await otp.issue({ ...challengeOptions, data: {}, sendEmail: false })
+    }
+    const { challengeId, purpose, expiresIn, resendAfter, attemptsLeft } = challenge
+    res.status(202).json({
+      message: PASSWORD_RESET_MESSAGE,
+      challengeId,
+      purpose,
+      expiresIn,
+      resendAfter,
+      attemptsLeft
+    })
+  }))
+  app.post('/auth/password-reset/verify', handler((req, res) => {
+    sweepPasswordResetGrants()
+    const challenge = otp.verify(req.body.challengeId, req.body.otp, 'password-reset')
+    requireThat(!challenge.consumed, 'Mã OTP đã được sử dụng', 409)
+    const user = challenge.data.userId && store.state.users.find(entry => same(entry.id, challenge.data.userId))
+    if (!user) {
+      otp.consume(challenge, { verified: false })
+      requireThat(false, 'Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu mã mới.', 400)
+    }
+    const token = randomBytes(32).toString('base64url')
+    for (const candidate of passwordResetGrants.values()) if (same(candidate.userId, user.id)) candidate.used = true
+    passwordResetGrants.set(hashResetToken(token), {
+      userId: String(user.id),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      used: false,
+      processing: false
+    })
+    otp.consume(challenge, { verified: true })
+    res.json({ resetToken: token, expiresIn: 600 })
+  }))
+  app.post('/auth/password-reset/complete', handler(async (req, res) => {
+    sweepPasswordResetGrants()
+    const grant = resetGrant(req.body.resetToken)
+    requireThat(grant && !grant.used && !grant.processing, 'Phiên đặt lại mật khẩu không hợp lệ hoặc đã hết hạn. Vui lòng thực hiện lại.', 400)
+    requirePassword(req.body.newPassword)
+    requireThat(req.body.newPassword === req.body.confirmPassword, 'Mật khẩu xác nhận không khớp')
+    const passwordHash = hashPassword(req.body.newPassword)
+    const storedGrant = passwordResetGrants.get(grant.key)
+    storedGrant.processing = true
+    try {
+      await store.transact(
+        { id: 'password-reset' },
+        id(),
+        'password-reset',
+        { userId: grant.userId },
+        db => {
+          requireThat(!storedGrant.used && storedGrant.expiresAt > Date.now(), 'Phiên đặt lại mật khẩu không hợp lệ hoặc đã hết hạn. Vui lòng thực hiện lại.', 400)
+          const user = db.users.find(entry => same(entry.id, grant.userId))
+          requireThat(user, 'Phiên đặt lại mật khẩu không hợp lệ hoặc đã hết hạn. Vui lòng thực hiện lại.', 400)
+          user.password = passwordHash
+          return { updated: true }
+        }
+      )
+      storedGrant.used = true
+      for (const [token, session] of sessions) if (same(session.userId, grant.userId)) sessions.delete(token)
+      for (const candidate of passwordResetGrants.values()) if (same(candidate.userId, grant.userId)) candidate.used = true
+      res.json({ message: 'Mật khẩu đã được đặt lại. Vui lòng đăng nhập lại.' })
+    } catch (error) {
+      storedGrant.processing = false
+      throw error
+    }
   }))
   if (options.devOutbox) app.get('/__dev/outbox', handler((req, res) => {
     // Chỉ bật ở chế độ kiểm thử (npm run server:test): cho pytest đọc mã OTP đã gửi.

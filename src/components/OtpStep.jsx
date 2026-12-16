@@ -3,27 +3,37 @@ import { messageOf } from '../services/operations'
 
 // Bước nhập mã OTP dùng chung cho đăng ký, đăng nhập và thanh toán ngân hàng demo.
 // Một ô nhập duy nhất (ổn định cho Selenium), lỗi hiển thị ngay trong trang, không dùng alert.
-function OtpStep({ challenge, title = 'Xác thực OTP', channelLabel = 'email', submitLabel = 'Xác nhận', onVerify, onResend, onBack }) {
+function OtpStep({ challenge, title = 'Xác thực OTP', channelLabel = 'email', recipientDescription, submitLabel = 'Xác nhận', onVerify, onResend, onBack }) {
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [busy, setBusy] = useState(false)
-  const [resendLeft, setResendLeft] = useState(challenge?.resendAfter || 0)
-  const [expiresLeft, setExpiresLeft] = useState(challenge?.expiresIn || 0)
+  const [countdown, setCountdown] = useState(() => ({
+    challenge,
+    resendLeft: challenge?.resendAfter || 0,
+    expiresLeft: challenge?.expiresIn || 0
+  }))
 
-  useEffect(() => {
-    setResendLeft(challenge?.resendAfter || 0)
-    setExpiresLeft(challenge?.expiresIn || 0)
-  }, [challenge])
+  if (countdown.challenge !== challenge) {
+    setCountdown({
+      challenge,
+      resendLeft: challenge?.resendAfter || 0,
+      expiresLeft: challenge?.expiresIn || 0
+    })
+  }
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setResendLeft(value => Math.max(0, value - 1))
-      setExpiresLeft(value => Math.max(0, value - 1))
+      setCountdown(value => ({
+        ...value,
+        resendLeft: Math.max(0, value.resendLeft - 1),
+        expiresLeft: Math.max(0, value.expiresLeft - 1)
+      }))
     }, 1000)
     return () => clearInterval(timer)
   }, [])
 
+  const { resendLeft, expiresLeft } = countdown
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (busy) return
@@ -48,8 +58,8 @@ function OtpStep({ challenge, title = 'Xác thực OTP', channelLabel = 'email',
     <form onSubmit={handleSubmit} data-testid="otp-step" data-challenge-id={challenge?.challengeId} noValidate>
       <h3 className="text-center mb-3">{title}</h3>
       <p className="text-center text-muted mb-3">
-        Mã gồm 6 chữ số đã được gửi tới {channelLabel}{' '}
-        <strong data-testid="otp-masked-to">{challenge?.maskedTo}</strong>
+        {recipientDescription || <>Mã gồm 6 chữ số đã được gửi tới {channelLabel}{' '}
+          <strong data-testid="otp-masked-to">{challenge?.maskedTo}</strong></>}
       </p>
 
       <div className="mb-3">

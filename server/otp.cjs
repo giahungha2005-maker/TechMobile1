@@ -112,6 +112,7 @@ function createGmailApiMailer({ clientId, clientSecret, refreshToken, accountEma
 const SUBJECTS = {
   register: 'Mã xác thực đăng ký TechMobile',
   login: 'Mã xác thực đăng nhập TechMobile',
+  'password-reset': 'Mã xác thực đặt lại mật khẩu TechMobile',
   payment: 'TechBank Sandbox - mã xác nhận giao dịch'
 }
 
@@ -137,13 +138,15 @@ function createOtpService(options = {}) {
     purpose: c.purpose,
     maskedTo: c.channel === 'phone' ? maskPhone(c.to) : maskEmail(c.to),
     expiresIn: Math.max(0, Math.ceil((c.expiresAt - config.now()) / 1000)),
-    resendAfter: Math.max(0, Math.ceil((c.lastSentAt + config.resendCooldownMs - config.now()) / 1000)),
+    resendAfter: Math.max(0, Math.ceil((c.lastSentAt + c.resendCooldownMs - config.now()) / 1000)),
     attemptsLeft: c.maxAttempts - c.attempts
   })
   const deliver = async c => {
     const code = config.generateCode()
     const sentAt = config.now()
-    await config.mailer.send({ to: c.to, channel: c.channel, purpose: c.purpose, subject: SUBJECTS[c.purpose] || 'Mã OTP', code, challengeId: c.id, text: `Mã OTP của bạn là ${code}. Mã hết hạn sau ${Math.round(c.ttlMs / 60000)} phút. Không chia sẻ mã này cho bất kỳ ai.` })
+    if (c.sendEmail) {
+      await config.mailer.send({ to: c.to, channel: c.channel, purpose: c.purpose, subject: SUBJECTS[c.purpose] || 'Mã OTP', code, challengeId: c.id, text: `Mã OTP của bạn là ${code}. Mã hết hạn sau ${Math.round(c.ttlMs / 60000)} phút. Không chia sẻ mã này cho bất kỳ ai.` })
+    }
     c.codeHash = hash(c.id, code)
     c.lastSentAt = sentAt
     c.expiresAt = sentAt + c.ttlMs
@@ -160,10 +163,10 @@ function createOtpService(options = {}) {
     maskEmail,
     maskPhone,
     // Tạo phiên mới; phiên cũ cùng mục đích + người nhận (+ khóa) bị hủy.
-    async issue({ purpose, to, channel = 'email', key = '', data = {}, maxAttempts = config.maxAttempts, ttlMs = config.ttlMs }) {
+    async issue({ purpose, to, channel = 'email', key = '', data = {}, maxAttempts = config.maxAttempts, ttlMs = config.ttlMs, resendCooldownMs = config.resendCooldownMs, sendEmail = true }) {
       sweep()
       for (const [id, c] of challenges) if (c.purpose === purpose && c.to === to && c.key === key && !c.consumed) challenges.delete(id)
-      const c = { id: randomBytes(16).toString('hex'), purpose, to, channel, key, data, maxAttempts, ttlMs, attempts: 0, resendCount: 0, consumed: false, result: null }
+      const c = { id: randomBytes(16).toString('hex'), purpose, to, channel, key, data, maxAttempts, ttlMs, resendCooldownMs, sendEmail, attempts: 0, resendCount: 0, consumed: false, result: null }
       await deliver(c)
       challenges.set(c.id, c)
       return publicView(c)
@@ -171,7 +174,7 @@ function createOtpService(options = {}) {
     async resend(challengeId, purpose) {
       const c = get(challengeId, purpose)
       if (c.consumed) fail('Mã đã được sử dụng', 409)
-      if (config.now() < c.lastSentAt + config.resendCooldownMs) fail(`Vui lòng chờ ${publicView(c).resendAfter} giây trước khi gửi lại mã`, 429)
+      if (config.now() < c.lastSentAt + c.resendCooldownMs) fail(`Vui lòng chờ ${publicView(c).resendAfter} giây trước khi gửi lại mã`, 429)
       if (c.resendCount >= config.maxResends) { challenges.delete(c.id); fail('Đã gửi lại quá số lần cho phép. Vui lòng thực hiện lại từ đầu.', 429) }
       await deliver(c)
       c.resendCount++

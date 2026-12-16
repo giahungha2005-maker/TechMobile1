@@ -136,6 +136,10 @@ function Login() {
                       />
                     </div>
 
+                    <div className="text-end mb-3">
+                      <Link to="/forgot-password">Quên mật khẩu?</Link>
+                    </div>
+
                     {error && <div className="alert alert-danger py-2" role="alert" data-testid="login-error">{error}</div>}
 
                     <button type="submit" className="btn btn-primary w-100" disabled={submitting}>
