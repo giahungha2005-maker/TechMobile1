@@ -26,6 +26,7 @@ const hashRememberDeviceToken = token => createHash('sha256').update(token).dige
 // server/index.cjs (npm run server) bật OTP theo biến môi trường, xem cuối file.
 function createApp(store, options = {}) {
   const app = jsonServer.create(), sessions = new Map(), passwordResetGrants = new Map(), rememberedDevices = new Map()
+  const staticDir = options.staticDir ? path.resolve(options.staticDir) : null
   const otpMode = { register: false, login: 'off', ...options.otp }
   const mailer = options.mailer || createDemoMailer({ log: options.logOtp ?? false })
   const otp = options.otpService || createOtpService({ mailer, ...options.otpConfig })
@@ -51,6 +52,13 @@ function createApp(store, options = {}) {
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Idempotency-Key,X-Sandbox-Bank-Token,X-Sandbox-Signature')
     if (req.method === 'OPTIONS') return res.sendStatus(204)
+    next()
+  })
+  app.use((req, res, next) => {
+    const [requestPath, query] = req.url.split('?', 2)
+    if (requestPath === '/api' || requestPath.startsWith('/api/')) {
+      req.url = `${requestPath.slice(4) || '/'}${query === undefined ? '' : `?${query}`}`
+    }
     next()
   })
   app.get('/health', (req, res) => res.json({ status: 'ok' }))
@@ -107,8 +115,15 @@ function createApp(store, options = {}) {
     otpMode.login === 'all' ||
     (user.role === 'admin' && (options.enforceAdminOtp || otpMode.login !== 'off')) ||
     (otpMode.login === 'customer' && user.role === 'customer')
-  app.use(jsonServer.defaults({ logger: false }))
+  app.use(jsonServer.defaults({ logger: false, ...(staticDir ? { static: staticDir } : {}) }))
   app.use(jsonServer.bodyParser)
+  if (staticDir) app.use((req, res, next) => {
+    const apiRequest = req.originalUrl === '/api' || req.originalUrl.startsWith('/api/')
+    if (req.method === 'GET' && !apiRequest && String(req.headers.accept || '').includes('text/html')) {
+      return res.sendFile(path.join(staticDir, 'index.html'))
+    }
+    next()
+  })
   app.use((req, res, next) => {
     const token = req.headers.authorization?.replace(/^Bearer /, '')
     const session = sessions.get(token)
@@ -568,6 +583,7 @@ if (require.main === module) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0))
   const options = {
     enforceAdminOtp: true,
+    staticDir: path.resolve(__dirname, '../dist'),
     otp: { register: env('OTP_REGISTER', '1') !== '0', login: env('OTP_LOGIN', 'all') },
     devOutbox: testMode || env('OTP_DEV_OUTBOX', '0') === '1',
     upgradeLegacyPasswords: true,
