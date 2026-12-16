@@ -33,30 +33,74 @@ function createDemoMailer({ log = true, limit = 200 } = {}) {
   }
 }
 
-function createResendMailer({ apiKey, from, phoneMailer = createDemoMailer() } = {}) {
+function createGmailApiMailer({ clientId, clientSecret, refreshToken, accountEmail, phoneMailer = createDemoMailer() } = {}) {
   return {
     async send(message) {
       if (message.channel === 'phone') return phoneMailer.send(message)
-      if (!apiKey || !from) {
+      if (!clientId || !clientSecret || !refreshToken || !accountEmail) {
         const error = new Error('Dịch vụ email OTP chưa được cấu hình')
         error.status = 503
         throw error
       }
-      let response
+      if (typeof message.to !== 'string' || !/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(message.to) ||
+        typeof accountEmail !== 'string' || !/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(accountEmail) ||
+        typeof message.subject !== 'string' || /[\r\n]/.test(message.subject) ||
+        typeof message.text !== 'string') {
+        const error = new Error('Thông tin email OTP không hợp lệ')
+        error.status = 400
+        throw error
+      }
+
+      let accessToken, response
       try {
-        response = await fetch('https://api.resend.com/emails', {
+        response = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ from, to: [message.to], subject: message.subject, text: message.text }),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            refresh_token: refreshToken,
+            grant_type: 'refresh_token'
+          }),
+          signal: AbortSignal.timeout(10000)
+        })
+        if (!response.ok) throw new Error('oauth_failed')
+        const tokenResult = await response.json()
+        if (typeof tokenResult.access_token !== 'string' || !tokenResult.access_token) throw new Error('oauth_token_missing')
+        accessToken = tokenResult.access_token
+      } catch (cause) {
+        const error = new Error('Không lấy được quyền gửi email OTP từ Google', { cause })
+        error.status = 502
+        throw error
+      }
+
+      const encodeHeader = value => `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`
+      const encodedText = Buffer.from(message.text, 'utf8').toString('base64').match(/.{1,76}/g).join('\r\n')
+      const rawMessage = [
+        `To: ${message.to}`,
+        `From: TechMobile <${accountEmail}>`,
+        `Subject: ${encodeHeader(message.subject || 'Mã OTP TechMobile')}`,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        encodedText
+      ].join('\r\n')
+      const raw = Buffer.from(rawMessage, 'utf8').toString('base64url')
+      try {
+        response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ raw }),
           signal: AbortSignal.timeout(10000)
         })
       } catch (cause) {
-        const error = new Error('Không kết nối được dịch vụ gửi email OTP', { cause })
+        const error = new Error('Không kết nối được Gmail API để gửi email OTP', { cause })
         error.status = 502
         throw error
       }
       if (!response.ok) {
-        const error = new Error('Dịch vụ gửi email OTP từ chối yêu cầu. Kiểm tra API key và địa chỉ gửi.')
+        const error = new Error('Gmail API từ chối gửi email OTP. Kiểm tra OAuth và địa chỉ người nhận.')
         error.status = 502
         throw error
       }
@@ -156,4 +200,4 @@ function createOtpService(options = {}) {
   }
 }
 
-module.exports = { createOtpService, createDemoMailer, createResendMailer, maskEmail, maskPhone }
+module.exports = { createOtpService, createDemoMailer, createGmailApiMailer, maskEmail, maskPhone }

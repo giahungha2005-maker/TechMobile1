@@ -15,7 +15,7 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
   - Gửi lại thì mã cũ mất hiệu lực. Tạo phiên mới cho cùng email và mục đích thì phiên cũ bị hủy.
 - Bấm xác nhận hai lần với cùng mã thì nhận lại đúng kết quả lần đầu; không tạo trùng tài khoản hay phiên.
 - `createApp(store)` dùng hộp thư demo: in mã ra console server; chỉ ở `--test-mode` (hoặc `OTP_DEV_OUTBOX=1`) mới mở `GET /__dev/outbox`.
-- `npm run server` gửi OTP email đăng ký/đăng nhập qua Resend. Nếu gửi thất bại, request báo lỗi và không kích hoạt mã mới. OTP phone của ngân hàng demo vẫn là mô phỏng nội bộ, không gửi SMS thật.
+- `npm run server` gửi OTP email đăng ký/đăng nhập qua Gmail API bằng OAuth 2.0. Nếu gửi thất bại, request báo lỗi và không kích hoạt mã mới. OTP phone của ngân hàng demo vẫn là mô phỏng nội bộ, không gửi SMS thật.
 
 **Các endpoint:**
 
@@ -38,10 +38,12 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
 | `OTP_RESEND_COOLDOWN` | `30` | Thời gian chờ gửi lại (giây) |
 | `OTP_LOG` | `1` | In mã ra console |
 | `OTP_DEV_OUTBOX` | `0` | Mở hộp thư `/__dev/outbox` |
-| `RESEND_API_KEY` | — | API key Resend; bắt buộc khi bật OTP trong `npm run server` |
-| `OTP_FROM_EMAIL` | — | Địa chỉ gửi đã xác minh trên Resend; bắt buộc khi bật OTP trong `npm run server` |
+| `GMAIL_OAUTH_CLIENT_ID` | — | OAuth client ID từ Google Cloud; bắt buộc khi bật OTP |
+| `GMAIL_OAUTH_CLIENT_SECRET` | — | OAuth client secret; giữ bí mật |
+| `GMAIL_OAUTH_REFRESH_TOKEN` | — | Refresh token có scope `gmail.send`; giữ bí mật |
+| `GMAIL_ACCOUNT_EMAIL` | — | Gmail đã cấp OAuth và được dùng làm địa chỉ gửi OTP |
 
-Không ghi các biến bí mật vào Git. Cấu hình Render được hướng dẫn tại [`RENDER_DEPLOY.md`](./RENDER_DEPLOY.md).
+Không ghi các biến bí mật vào Git. Gmail API sử dụng HTTPS, không cần domain riêng; OAuth consent screen ở chế độ Testing có thể làm refresh token hết hạn sau 7 ngày. Cấu hình Render được hướng dẫn tại [`RENDER_DEPLOY.md`](./RENDER_DEPLOY.md).
 
 ## 2. Mật khẩu và hồ sơ
 
@@ -104,7 +106,7 @@ Checkout (BANK_DEMO) → place: đơn pending, unpaid
 
 ## 5. Hạn chế còn lại
 
-- **OTP:** OTP email của `npm run server` được gửi thật qua Resend; cần API key và sender đã xác minh. OTP ngân hàng demo không gửi SMS thật và mã được ghi vào log server.
+- **OTP:** OTP email của `npm run server` được gửi qua Gmail API; cần OAuth client và refresh token. OTP ngân hàng demo không gửi SMS thật và mã được ghi vào log server.
 - **Phạm vi phiên:** phiên OTP, phiên đăng nhập và dữ liệu ngân hàng demo mất khi restart server.
 - **Hoàn tiền:** `refundStatus: 'pending'` chỉ là ghi nhận; chưa có màn hình xử lý hoàn tiền.
 - **Giới hạn tần suất:** chưa có rate limit theo IP; mới chỉ giới hạn theo phiên OTP và theo tài khoản ngân hàng.

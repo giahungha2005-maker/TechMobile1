@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { migrate } = require('../scripts/migrate-imei.cjs')
 const { prepareDemoDatabase } = require('../scripts/prepare-demo-db.cjs')
 const { verifyPassword, isHashed } = require('../server/passwords.cjs')
-const { createOtpService, createResendMailer } = require('../server/otp.cjs')
+const { createOtpService, createDemoMailer, createGmailApiMailer } = require('../server/otp.cjs')
 const { createStore } = require('../server/store.cjs')
 const { createApp } = require('../server/index.cjs')
 
@@ -58,7 +58,7 @@ test('demo seed preserves db input and excludes private/historical data while ad
   assert.ok(!JSON.stringify(seed).includes('private-user'))
 })
 
-test('Resend mailer failure does not activate or consume an OTP challenge', async () => {
+test('email mailer failure does not activate or consume an OTP challenge', async () => {
   const otp = createOtpService({
     mailer: { send: async () => { throw Object.assign(new Error('email unavailable'), { status: 502 }) } },
     generateCode: () => '123456'
@@ -67,22 +67,46 @@ test('Resend mailer failure does not activate or consume an OTP challenge', asyn
   assert.equal(otp.size(), 0)
 })
 
-test('Resend mailer submits email OTP without logging or exposing the API key', async () => {
+test('Gmail API mailer refreshes OAuth token and sends an encoded email without exposing credentials', async () => {
   const originalFetch = global.fetch
-  let request
+  const requests = []
   global.fetch = async (url, options) => {
-    request = { url, options }
-    return { ok: true, json: async () => ({ id: 'email-id' }) }
+    requests.push({ url, options })
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return { ok: true, json: async () => ({ access_token: 'short-lived-access-token' }) }
+    }
+    return { ok: true, json: async () => ({ id: 'gmail-message-id' }) }
   }
   try {
-    const mailer = createResendMailer({ apiKey: 'test-secret', from: 'verified@example.test' })
-    await mailer.send({ to: 'user@example.test', channel: 'email', subject: 'OTP', text: 'Code 123456', code: '123456' })
-    assert.equal(request.url, 'https://api.resend.com/emails')
-    assert.equal(request.options.headers.Authorization, 'Bearer test-secret')
-    assert.deepEqual(JSON.parse(request.options.body), { from: 'verified@example.test', to: ['user@example.test'], subject: 'OTP', text: 'Code 123456' })
+    const mailer = createGmailApiMailer({
+      clientId: 'oauth-client-id',
+      clientSecret: 'oauth-client-secret',
+      refreshToken: 'oauth-refresh-token',
+      accountEmail: 'sender@gmail.com'
+    })
+    await mailer.send({ to: 'user@example.test', channel: 'email', subject: 'Mã OTP', text: 'Code 123456', code: '123456' })
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0].url, 'https://oauth2.googleapis.com/token')
+    assert.equal(new URLSearchParams(requests[0].options.body).get('refresh_token'), 'oauth-refresh-token')
+    assert.equal(requests[1].url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
+    assert.equal(requests[1].options.headers.Authorization, 'Bearer short-lived-access-token')
+    assert.ok(!requests[1].options.body.includes('oauth-client-secret'))
+    const decoded = Buffer.from(JSON.parse(requests[1].options.body).raw, 'base64url').toString('utf8')
+    assert.match(decoded, /To: user@example\.test/)
+    assert.match(decoded, /From: TechMobile <sender@gmail\.com>/)
+    assert.match(decoded, /Subject: =\?UTF-8\?B\?/)
+    const body = decoded.split('\r\n\r\n').at(-1).replace(/\r\n/g, '')
+    assert.equal(Buffer.from(body, 'base64').toString('utf8'), 'Code 123456')
   } finally {
     global.fetch = originalFetch
   }
+})
+
+test('Gmail API mailer uses the demo mailbox for sandbox phone OTPs', async () => {
+  const phoneMailer = createDemoMailer({ log: false })
+  const mailer = createGmailApiMailer({ phoneMailer })
+  await mailer.send({ to: '0900000000', channel: 'phone', purpose: 'payment', code: '123456' })
+  assert.equal(phoneMailer.find({ to: '0900000000', purpose: 'payment' }).length, 1)
 })
 
 test('API preflight, health check, and guarded category/coupon deletes work with CORS', async t => {

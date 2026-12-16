@@ -8,7 +8,7 @@ const { resolveOrderId } = require('./order-ids.cjs')
 const commerce = require('./commerce.cjs')
 const { findEntity, findVariant, createIdAllocator, nextEntityId } = require('./entity-ids.cjs')
 const reports = require('./reports.cjs')
-const { createOtpService, createDemoMailer, createResendMailer } = require('./otp.cjs')
+const { createOtpService, createDemoMailer, createGmailApiMailer } = require('./otp.cjs')
 const { hashPassword, verifyPassword, isHashed } = require('./passwords.cjs')
 const { createSandboxBank, verifySignature, loadSeed } = require('./sandbox-bank.cjs')
 const { same, requireThat, staff, admin, id, command, projectProducts } = domain
@@ -406,12 +406,16 @@ if (require.main === module) {
     bankSecret: process.env.SANDBOX_BANK_SECRET,
     bankSeedFile: process.env.SANDBOX_BANK_SEED
   }
-  if ((options.otp.register || options.otp.login !== 'off') && (!env('RESEND_API_KEY', '') || !env('OTP_FROM_EMAIL', ''))) {
-    throw new Error('Bật OTP thì cần cấu hình RESEND_API_KEY và OTP_FROM_EMAIL')
+  if ((options.otp.register || options.otp.login !== 'off') &&
+    (!env('GMAIL_OAUTH_CLIENT_ID', '') || !env('GMAIL_OAUTH_CLIENT_SECRET', '') ||
+      !env('GMAIL_OAUTH_REFRESH_TOKEN', '') || !env('GMAIL_ACCOUNT_EMAIL', ''))) {
+    throw new Error('Bật OTP thì cần cấu hình GMAIL_OAUTH_CLIENT_ID, GMAIL_OAUTH_CLIENT_SECRET, GMAIL_OAUTH_REFRESH_TOKEN và GMAIL_ACCOUNT_EMAIL')
   }
-  options.mailer = createResendMailer({
-    apiKey: env('RESEND_API_KEY', ''),
-    from: env('OTP_FROM_EMAIL', ''),
+  options.mailer = createGmailApiMailer({
+    clientId: env('GMAIL_OAUTH_CLIENT_ID', ''),
+    clientSecret: env('GMAIL_OAUTH_CLIENT_SECRET', ''),
+    refreshToken: env('GMAIL_OAUTH_REFRESH_TOKEN', ''),
+    accountEmail: env('GMAIL_ACCOUNT_EMAIL', ''),
     phoneMailer: createDemoMailer({ log: options.logOtp })
   })
   console.log(`OTP: đăng ký ${options.otp.register ? 'bật' : 'tắt'}, đăng nhập ${options.otp.login}${testMode ? ' · CHẾ ĐỘ KIỂM THỬ (db: .test-data/db.test.json)' : ''}`)

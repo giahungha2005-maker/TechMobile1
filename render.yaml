@@ -27,9 +27,13 @@ services:
         sync: false
       - key: DEMO_ADMIN_PASSWORD
         sync: false
-      - key: OTP_FROM_EMAIL
+      - key: GMAIL_ACCOUNT_EMAIL
         sync: false
-      - key: RESEND_API_KEY
+      - key: GMAIL_OAUTH_CLIENT_ID
+        sync: false
+      - key: GMAIL_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_OAUTH_REFRESH_TOKEN
         sync: false
   - type: web
     name: techmobile1-web
