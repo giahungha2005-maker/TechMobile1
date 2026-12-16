@@ -10,7 +10,7 @@ Blueprint [`render.yaml`](../render.yaml) tạo hai dịch vụ: API Node.js và
 4. Điền các biến được Render yêu cầu:
    - API: `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD` (tối thiểu 8 ký tự), `GMAIL_ACCOUNT_EMAIL`, `GMAIL_OAUTH_CLIENT_ID`, `GMAIL_OAUTH_CLIENT_SECRET`, `GMAIL_OAUTH_REFRESH_TOKEN`.
    - `GMAIL_ACCOUNT_EMAIL` phải là tài khoản Gmail đã cấp OAuth; email admin nên là hộp thư có thể nhận OTP.
-5. Deploy API trước rồi Static Site. Nếu URL Render khác `techmobile1-api.onrender.com` hoặc `techmobile1-web.onrender.com`, cập nhật `VITE_API_URL` ở Static Site và `CORS_ORIGIN` ở API cho đúng URL HTTPS, sau đó deploy lại cả hai.
+5. Deploy API trước rồi Static Site. Nếu URL Render khác `techmobile1-api.onrender.com` hoặc `techmobile1-web.onrender.com`, cập nhật `VITE_API_URL` ở Static Site và `CORS_ORIGIN` ở API cho đúng URL HTTPS, sau đó deploy lại cả hai. `CORS_ORIGIN` phải là origin cụ thể của Static Site (không dùng `*`) để trình duyệt nhận và gửi cookie ghi nhớ đăng nhập có credentials.
 
 OAuth client secret và refresh token là bí mật: chỉ nhập trực tiếp vào biến môi trường Render, không đưa vào Git hoặc chat. Với OAuth consent screen ở trạng thái Testing, Google có thể làm refresh token hết hạn sau 7 ngày; khi đó cần cấp lại token. Việc mở ứng dụng OAuth cho người dùng ngoài danh sách test có thể yêu cầu Google xác minh ứng dụng.
 
