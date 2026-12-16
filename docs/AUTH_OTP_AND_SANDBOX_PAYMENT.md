@@ -16,6 +16,9 @@ Tài liệu mô tả OTP qua email khi đăng ký/đăng nhập/khôi phục m�
 - Bấm xác nhận hai lần với cùng mã thì nhận lại đúng kết quả lần đầu; không tạo trùng tài khoản hay phiên.
 - `createApp(store)` dùng hộp thư demo: in mã ra console server; chỉ ở `--test-mode` (hoặc `OTP_DEV_OUTBOX=1`) mới mở `GET /__dev/outbox`.
 - `npm run server` gửi OTP email đăng ký/đăng nhập qua Gmail API bằng OAuth 2.0. Nếu gửi thất bại, request báo lỗi và không kích hoạt mã mới. OTP phone của ngân hàng demo vẫn là mô phỏng nội bộ, không gửi SMS thật.
+- Sau khi OTP đăng nhập thành công, tài khoản không phải admin nhận cookie `techmobile_remember` 30 ngày (`HttpOnly`, `SameSite=None; Secure` trên HTTPS production). Cookie chỉ lưu token ngẫu nhiên; server chỉ lưu SHA-256 digest trong bộ nhớ, không ghi token vào database. Cookie hết hạn, bị xóa hoặc server restart thì lần đăng nhập kế tiếp yêu cầu OTP.
+- Cookie chỉ được dùng để bỏ qua OTP cho đúng user và role đã xác thực. Admin luôn phải OTP trong server đang chạy, kể cả khi `OTP_LOGIN=off`, và không bao giờ được cấp cookie ghi nhớ; chế độ `createApp(store)` mặc định tắt OTP vẫn giữ nguyên cho fixture/test cũ.
+- Đăng nhập frontend gửi cookie credentials. CORS chỉ cho credentialed requests từ origin được khai báo trong `CORS_ORIGIN`; khi wildcard ở môi trường phát triển, chỉ origin loopback được phép credentials.
 
 **Các endpoint:**
 
@@ -24,8 +27,8 @@ Tài liệu mô tả OTP qua email khi đăng ký/đăng nhập/khôi phục m�
 | `POST /auth/register/start` | Chuẩn hóa và kiểm tra dữ liệu, báo trùng email/username **trước khi** gửi mã. Mật khẩu được băm ngay ở bước này |
 | `POST /auth/register/verify` | Tạo tài khoản trong transaction với mã thao tác `register-otp:<challengeId>`; kiểm trùng lại để chống race; ghi `emailVerifiedAt` |
 | `POST /auth/register` (cũ) | Khi bật OTP đăng ký thì trả 410, để không có đường tạo tài khoản bỏ qua bước xác thực email |
-| `POST /auth/login` | Sai mật khẩu thì 401, không gửi mã. Đúng mật khẩu và OTP đang bật thì trả `{ otpRequired, challengeId, maskedTo, ... }`, chưa cấp token |
-| `POST /auth/login/verify` | Kiểm tra lại tài khoản có bị khóa không rồi mới tạo phiên |
+| `POST /auth/login` | Sai mật khẩu thì 401, không gửi mã. Cookie ghi nhớ hợp lệ bỏ OTP cho user không phải admin; Admin luôn đi qua OTP trong server |
+| `POST /auth/login/verify` | Kiểm tra lại tài khoản có bị khóa không rồi mới tạo phiên; OTP thành công cấp cookie ghi nhớ 30 ngày cho user không phải admin |
 | `POST /auth/otp/resend` | `{ challengeId, purpose: 'register' \| 'login' \| 'password-reset' }`; khôi phục mật khẩu chờ 60 giây giữa các lần gửi |
 
 **Cấu hình:** `createApp(store, options)` mặc định **tắt** OTP, để test và fixture cũ giữ nguyên hành vi. `npm run server` bật theo biến môi trường:
@@ -38,7 +41,7 @@ Tài liệu mô tả OTP qua email khi đăng ký/đăng nhập/khôi phục m�
 | `OTP_RESEND_COOLDOWN` | `30` | Thời gian chờ gửi lại (giây) |
 | `OTP_LOG` | `1` | In mã ra console |
 | `OTP_DEV_OUTBOX` | `0` | Mở hộp thư `/__dev/outbox` |
-| `GMAIL_OAUTH_CLIENT_ID` | — | OAuth client ID từ Google Cloud; bắt buộc khi bật OTP |
+| `GMAIL_OAUTH_CLIENT_ID` | — | OAuth client ID từ Google Cloud; bắt buộc khi bật OTP đăng ký/đăng nhập hoặc Admin OTP |
 | `GMAIL_OAUTH_CLIENT_SECRET` | — | OAuth client secret; giữ bí mật |
 | `GMAIL_OAUTH_REFRESH_TOKEN` | — | Refresh token có scope `gmail.send`; giữ bí mật |
 | `GMAIL_ACCOUNT_EMAIL` | — | Gmail đã cấp OAuth và được dùng làm địa chỉ gửi OTP |

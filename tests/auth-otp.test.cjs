@@ -77,9 +77,14 @@ test('đăng nhập: sai mật khẩu không gửi OTP; đúng thì chỉ cấp 
   assert.equal((await post('/auth/login/verify', { challengeId: step.body.challengeId, otp: '123456' })).status, 409, 'mã đã dùng không dùng lại được với mã khác')
 })
 
-test('mặc định createApp(store) giữ hành vi cũ; chế độ customer chỉ yêu cầu OTP với khách', async t => {
-  const { post } = await start(t, { otp: { register: false, login: 'customer' } })
-  assert.ok((await post('/auth/login', { account: 'admin', password: 'fixture-password' })).body.token)
+test('mặc định createApp(store) giữ hành vi cũ; chế độ customer yêu cầu OTP cho khách và luôn cho admin', async t => {
+  const { post, lastCode } = await start(t, { otp: { register: false, login: 'customer' } })
+  const adminStep = await post('/auth/login', { account: 'admin', password: 'fixture-password' })
+  assert.equal(adminStep.body.otpRequired, true)
+  assert.ok((await post('/auth/login/verify', {
+    challengeId: adminStep.body.challengeId,
+    otp: lastCode(admin.email, 'login')
+  })).body.token)
   assert.equal((await post('/auth/login', { account: 'customer', password: 'fixture-password' })).body.otpRequired, true)
   const created = await post('/auth/register/start', form)
   assert.equal(created.status, 201); assert.equal(created.body.otpRequired, false)

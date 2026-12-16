@@ -65,7 +65,7 @@ function Login() {
     setSubmitting(true)
     setError('')
     try {
-      const { data } = await api.post('/auth/login', formData)
+      const { data } = await api.post('/auth/login', formData, { withCredentials: true })
       if (data.otpRequired) {
         setChallenge(data)
         setFormData(current => ({ ...current, password: '' }))
@@ -80,7 +80,7 @@ function Login() {
   }
 
   const verifyOtp = async (otp) => {
-    const { data } = await api.post('/auth/login/verify', { challengeId: challenge.challengeId, otp })
+    const { data } = await api.post('/auth/login/verify', { challengeId: challenge.challengeId, otp }, { withCredentials: true })
     finishLogin(data)
   }
 

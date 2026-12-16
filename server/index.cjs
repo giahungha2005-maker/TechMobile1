@@ -16,23 +16,37 @@ const { same, requireThat, staff, admin, id, command, projectProducts } = domain
 const safeUser = user => Object.fromEntries(Object.entries(user).filter(([key]) => key !== 'password'))
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const PASSWORD_RESET_MESSAGE = 'Nếu email thuộc tài khoản đã đăng ký, mã xác thực sẽ được gửi tới địa chỉ đó.'
+const REMEMBER_DEVICE_COOKIE = 'techmobile_remember'
+const REMEMBER_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const REMEMBER_DEVICE_TTL_SECONDS = REMEMBER_DEVICE_TTL_MS / 1000
 const requirePassword = value => requireThat(typeof value === 'string' && value.length >= 6 && value.length <= 128 && !isHashed(value), 'Mật khẩu cần từ 6 đến 128 ký tự')
 const hashResetToken = token => createHash('sha256').update(token).digest('hex')
+const hashRememberDeviceToken = token => createHash('sha256').update(token).digest('hex')
 // options.otp mặc định TẮT để các test/fixture cũ gọi createApp(store) giữ nguyên hành vi.
 // server/index.cjs (npm run server) bật OTP theo biến môi trường, xem cuối file.
 function createApp(store, options = {}) {
-  const app = jsonServer.create(), sessions = new Map(), passwordResetGrants = new Map()
+  const app = jsonServer.create(), sessions = new Map(), passwordResetGrants = new Map(), rememberedDevices = new Map()
   const otpMode = { register: false, login: 'off', ...options.otp }
   const mailer = options.mailer || createDemoMailer({ log: options.logOtp ?? false })
   const otp = options.otpService || createOtpService({ mailer, ...options.otpConfig })
   const bankSecret = options.bankSecret || randomBytes(32).toString('hex')
-  const allowedOrigins = (process.env.CORS_ORIGIN || '*').split(',').map(origin => origin.trim()).filter(Boolean)
+  const configuredOrigins = options.corsOrigins ?? process.env.CORS_ORIGIN ?? '*'
+  const allowedOrigins = (Array.isArray(configuredOrigins) ? configuredOrigins : String(configuredOrigins).split(',')).map(origin => origin.trim()).filter(Boolean)
+  const secureCookies = options.secureCookies ?? (
+    process.env.NODE_ENV === 'production' ||
+    process.env.RENDER === 'true' ||
+    allowedOrigins.some(origin => origin.startsWith('https://'))
+  )
   app.use((req, res, next) => {
     const origin = req.headers.origin
-    if (allowedOrigins.includes('*')) res.setHeader('Access-Control-Allow-Origin', '*')
-    else if (origin && allowedOrigins.includes(origin)) {
+    const localOrigin = typeof origin === 'string' && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin)
+    const originAllowed = origin && (allowedOrigins.includes(origin) || (allowedOrigins.includes('*') && localOrigin))
+    if (originAllowed) {
       res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Vary', 'Origin')
+      res.setHeader('Access-Control-Allow-Credentials', 'true')
+    } else if (allowedOrigins.includes('*')) {
+      res.setHeader('Access-Control-Allow-Origin', '*')
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Idempotency-Key,X-Sandbox-Bank-Token,X-Sandbox-Signature')
@@ -45,7 +59,54 @@ function createApp(store, options = {}) {
     sessions.set(token, { userId: String(user.id), expires: Date.now() + 8 * 60 * 60 * 1000 })
     return { user: safeUser(user), token }
   }
-  const needsLoginOtp = user => otpMode.login === 'all' || (otpMode.login === 'customer' && user.role === 'customer')
+  const now = () => typeof otp.config?.now === 'function' ? otp.config.now() : Date.now()
+  const sweepRememberedDevices = userId => {
+    for (const [digest, record] of rememberedDevices) {
+      if (record.expiresAt <= now() || (userId && same(record.userId, userId))) rememberedDevices.delete(digest)
+    }
+  }
+  const rememberedDeviceToken = req => {
+    const matches = String(req.headers.cookie || '').split(';')
+      .map(cookie => cookie.trim())
+      .filter(cookie => cookie.startsWith(`${REMEMBER_DEVICE_COOKIE}=`))
+    if (matches.length !== 1) return ''
+    const token = matches[0].slice(REMEMBER_DEVICE_COOKIE.length + 1)
+    return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : ''
+  }
+  const hasRememberedDevice = (req, user) => {
+    if (user.role === 'admin') return false
+    const token = rememberedDeviceToken(req)
+    if (!token) return false
+    const digest = hashRememberDeviceToken(token)
+    const record = rememberedDevices.get(digest)
+    if (!record) return false
+    if (record.expiresAt <= now()) {
+      rememberedDevices.delete(digest)
+      return false
+    }
+    if (!same(record.userId, user.id)) return false
+    if (record.role !== user.role) {
+      rememberedDevices.delete(digest)
+      return false
+    }
+    return true
+  }
+  const issueRememberedDeviceCookie = (res, user) => {
+    if (user.role === 'admin') return
+    const token = randomBytes(32).toString('base64url')
+    rememberedDevices.set(hashRememberDeviceToken(token), {
+      userId: String(user.id),
+      role: user.role,
+      expiresAt: now() + REMEMBER_DEVICE_TTL_MS
+    })
+    const sameSite = secureCookies ? 'None' : 'Lax'
+    const secure = secureCookies ? '; Secure' : ''
+    res.setHeader('Set-Cookie', `${REMEMBER_DEVICE_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${REMEMBER_DEVICE_TTL_SECONDS}; SameSite=${sameSite}${secure}`)
+  }
+  const needsLoginOtp = user =>
+    otpMode.login === 'all' ||
+    (user.role === 'admin' && (options.enforceAdminOtp || otpMode.login !== 'off')) ||
+    (otpMode.login === 'customer' && user.role === 'customer')
   app.use(jsonServer.defaults({ logger: false }))
   app.use(jsonServer.bodyParser)
   app.use((req, res, next) => {
@@ -86,7 +147,9 @@ function createApp(store, options = {}) {
     if (check.legacy && options.upgradeLegacyPasswords) await store.transact(user, id(), 'password-upgrade', { userId: String(user.id) }, db => {
       const current = db.users.find(u => same(u.id, user.id)); if (current && !isHashed(current.password)) current.password = hashPassword(password); return { upgraded: true }
     }).catch(() => {})
+    sweepRememberedDevices()
     if (!needsLoginOtp(user)) return res.json(createSession(user))
+    if (hasRememberedDevice(req, user)) return res.json(createSession(user))
     const challenge = await otp.issue({ purpose: 'login', to: user.email, key: String(user.id), data: { userId: String(user.id) } })
     res.json({ otpRequired: true, ...challenge })
   }))
@@ -95,7 +158,9 @@ function createApp(store, options = {}) {
     if (challenge.consumed) return res.json(challenge.result)
     const user = store.state.users.find(u => same(u.id, challenge.data.userId))
     requireThat(user && user.status !== 'blocked', 'Tài khoản đã bị khóa hoặc không còn tồn tại', 403)
-    res.json(otp.consume(challenge, createSession(user)))
+    const result = otp.consume(challenge, createSession(user))
+    issueRememberedDeviceCookie(res, user)
+    res.json(result)
   }))
   app.post('/auth/otp/resend', handler(async (req, res) => {
     requireThat(['register', 'login', 'password-reset'].includes(req.body.purpose), 'Yêu cầu gửi lại mã không hợp lệ')
@@ -186,6 +251,7 @@ function createApp(store, options = {}) {
       storedGrant.used = true
       for (const [token, session] of sessions) if (same(session.userId, grant.userId)) sessions.delete(token)
       for (const candidate of passwordResetGrants.values()) if (same(candidate.userId, grant.userId)) candidate.used = true
+      sweepRememberedDevices(grant.userId)
       res.json({ message: 'Mật khẩu đã được đặt lại. Vui lòng đăng nhập lại.' })
     } catch (error) {
       storedGrant.processing = false
@@ -501,6 +567,7 @@ if (require.main === module) {
   process.on('exit', release)
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0))
   const options = {
+    enforceAdminOtp: true,
     otp: { register: env('OTP_REGISTER', '1') !== '0', login: env('OTP_LOGIN', 'all') },
     devOutbox: testMode || env('OTP_DEV_OUTBOX', '0') === '1',
     upgradeLegacyPasswords: true,
@@ -509,7 +576,7 @@ if (require.main === module) {
     bankSecret: process.env.SANDBOX_BANK_SECRET,
     bankSeedFile: process.env.SANDBOX_BANK_SEED
   }
-  if ((options.otp.register || options.otp.login !== 'off') &&
+  if ((options.otp.register || options.otp.login !== 'off' || options.enforceAdminOtp) &&
     (!env('GMAIL_OAUTH_CLIENT_ID', '') || !env('GMAIL_OAUTH_CLIENT_SECRET', '') ||
       !env('GMAIL_OAUTH_REFRESH_TOKEN', '') || !env('GMAIL_ACCOUNT_EMAIL', ''))) {
     throw new Error('Bật OTP thì cần cấu hình GMAIL_OAUTH_CLIENT_ID, GMAIL_OAUTH_CLIENT_SECRET, GMAIL_OAUTH_REFRESH_TOKEN và GMAIL_ACCOUNT_EMAIL')
@@ -521,7 +588,7 @@ if (require.main === module) {
     accountEmail: env('GMAIL_ACCOUNT_EMAIL', ''),
     phoneMailer: createDemoMailer({ log: options.logOtp })
   })
-  console.log(`OTP: đăng ký ${options.otp.register ? 'bật' : 'tắt'}, đăng nhập ${options.otp.login}${testMode ? ' · CHẾ ĐỘ KIỂM THỬ (db: .test-data/db.test.json)' : ''}`)
+  console.log(`OTP: đăng ký ${options.otp.register ? 'bật' : 'tắt'}, đăng nhập ${options.otp.login}, Admin ${options.enforceAdminOtp ? 'luôn bật' : 'theo cấu hình'}${testMode ? ' · CHẾ ĐỘ KIỂM THỬ (db: .test-data/db.test.json)' : ''}`)
   const host = process.env.HOST || '127.0.0.1'
   createApp(createStore(initial, file), options).listen(Number(process.env.PORT || 3000), host, () => console.log(`TechMobile json-server: http://${host}:${process.env.PORT || 3000}`))
 }
