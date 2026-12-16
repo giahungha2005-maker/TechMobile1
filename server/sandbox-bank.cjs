@@ -91,15 +91,15 @@ function createSandboxBank({ otp, secret, merchant, accounts = loadSeed(), now =
         requireThat(account.balance >= intent.amount, 'Số dư tài khoản không đủ để thanh toán', 409)
         const check = await merchant.validate({ orderId: intent.orderId, amount: intent.amount })
         if (!check.ok) { intent.status = 'failed'; intent.failureReason = check.message; fail(check.message, 409) }
-        const challenge = otp.issue({ purpose: 'payment', to: account.phone, channel: 'phone', key: intent.id, maxAttempts: 3, ttlMs: 2 * 60 * 1000 })
+        const challenge = await otp.issue({ purpose: 'payment', to: account.phone, channel: 'phone', key: intent.id, maxAttempts: 3, ttlMs: 2 * 60 * 1000 })
         intent.status = 'otp_sent'; intent.challengeId = challenge.challengeId
         res.json({ ...challenge, intent: view(intent, account) })
       }))
-      app.post('/sandbox-bank/intents/:id/resend', handler((req, res) => {
+      app.post('/sandbox-bank/intents/:id/resend', handler(async (req, res) => {
         const intent = intentOf(req.params.id); active(intent)
         sessionOf(req, intent)
         requireThat(intent.status === 'otp_sent', 'Chưa có mã OTP để gửi lại', 409)
-        res.json(otp.resend(intent.challengeId, 'payment'))
+        res.json(await otp.resend(intent.challengeId, 'payment'))
       }))
       app.post('/sandbox-bank/intents/:id/verify', handler(async (req, res) => {
         const intent = intentOf(req.params.id)

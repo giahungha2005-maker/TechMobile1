@@ -14,7 +14,8 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
   - Gửi lại mã phải chờ 30 giây; tối đa 3 lần.
   - Gửi lại thì mã cũ mất hiệu lực. Tạo phiên mới cho cùng email và mục đích thì phiên cũ bị hủy.
 - Bấm xác nhận hai lần với cùng mã thì nhận lại đúng kết quả lần đầu; không tạo trùng tài khoản hay phiên.
-- Hộp thư demo: in mã ra console server. Chỉ ở `--test-mode` (hoặc `OTP_DEV_OUTBOX=1`) mới mở `GET /__dev/outbox`.
+- `createApp(store)` dùng hộp thư demo: in mã ra console server; chỉ ở `--test-mode` (hoặc `OTP_DEV_OUTBOX=1`) mới mở `GET /__dev/outbox`.
+- `npm run server` gửi OTP email đăng ký/đăng nhập qua Resend. Nếu gửi thất bại, request báo lỗi và không kích hoạt mã mới. OTP phone của ngân hàng demo vẫn là mô phỏng nội bộ, không gửi SMS thật.
 
 **Các endpoint:**
 
@@ -37,6 +38,10 @@ Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP q
 | `OTP_RESEND_COOLDOWN` | `30` | Thời gian chờ gửi lại (giây) |
 | `OTP_LOG` | `1` | In mã ra console |
 | `OTP_DEV_OUTBOX` | `0` | Mở hộp thư `/__dev/outbox` |
+| `RESEND_API_KEY` | — | API key Resend; bắt buộc khi bật OTP trong `npm run server` |
+| `OTP_FROM_EMAIL` | — | Địa chỉ gửi đã xác minh trên Resend; bắt buộc khi bật OTP trong `npm run server` |
+
+Không ghi các biến bí mật vào Git. Cấu hình Render được hướng dẫn tại [`RENDER_DEPLOY.md`](./RENDER_DEPLOY.md).
 
 ## 2. Mật khẩu và hồ sơ
 
@@ -99,7 +104,7 @@ Checkout (BANK_DEMO) → place: đơn pending, unpaid
 
 ## 5. Hạn chế còn lại
 
-- **OTP:** không gửi email hay SMS thật; hộp thư demo thay cho SMTP. Muốn gửi thật thì thay `mailer.send` trong `createApp(options.mailer)`.
+- **OTP:** OTP email của `npm run server` được gửi thật qua Resend; cần API key và sender đã xác minh. OTP ngân hàng demo không gửi SMS thật và mã được ghi vào log server.
 - **Phạm vi phiên:** phiên OTP, phiên đăng nhập và dữ liệu ngân hàng demo mất khi restart server.
 - **Hoàn tiền:** `refundStatus: 'pending'` chỉ là ghi nhận; chưa có màn hình xử lý hoàn tiền.
 - **Giới hạn tần suất:** chưa có rate limit theo IP; mới chỉ giới hạn theo phiên OTP và theo tài khoản ngân hàng.

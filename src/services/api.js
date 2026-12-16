@@ -1,8 +1,9 @@
 // Cấu hình axios gọi API từ json-server
 import axios from 'axios'
+import { apiBaseUrl } from './apiBase'
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://127.0.0.1:3000'
+  baseURL: apiBaseUrl
 })
 
 api.interceptors.request.use(config => {

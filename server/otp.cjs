@@ -33,6 +33,38 @@ function createDemoMailer({ log = true, limit = 200 } = {}) {
   }
 }
 
+function createResendMailer({ apiKey, from, phoneMailer = createDemoMailer() } = {}) {
+  return {
+    async send(message) {
+      if (message.channel === 'phone') return phoneMailer.send(message)
+      if (!apiKey || !from) {
+        const error = new Error('Dịch vụ email OTP chưa được cấu hình')
+        error.status = 503
+        throw error
+      }
+      let response
+      try {
+        response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from, to: [message.to], subject: message.subject, text: message.text }),
+          signal: AbortSignal.timeout(10000)
+        })
+      } catch (cause) {
+        const error = new Error('Không kết nối được dịch vụ gửi email OTP', { cause })
+        error.status = 502
+        throw error
+      }
+      if (!response.ok) {
+        const error = new Error('Dịch vụ gửi email OTP từ chối yêu cầu. Kiểm tra API key và địa chỉ gửi.')
+        error.status = 502
+        throw error
+      }
+      return response.json()
+    }
+  }
+}
+
 const SUBJECTS = {
   register: 'Mã xác thực đăng ký TechMobile',
   login: 'Mã xác thực đăng nhập TechMobile',
@@ -64,13 +96,14 @@ function createOtpService(options = {}) {
     resendAfter: Math.max(0, Math.ceil((c.lastSentAt + config.resendCooldownMs - config.now()) / 1000)),
     attemptsLeft: c.maxAttempts - c.attempts
   })
-  const deliver = c => {
+  const deliver = async c => {
     const code = config.generateCode()
+    const sentAt = config.now()
+    await config.mailer.send({ to: c.to, channel: c.channel, purpose: c.purpose, subject: SUBJECTS[c.purpose] || 'Mã OTP', code, challengeId: c.id, text: `Mã OTP của bạn là ${code}. Mã hết hạn sau ${Math.round(c.ttlMs / 60000)} phút. Không chia sẻ mã này cho bất kỳ ai.` })
     c.codeHash = hash(c.id, code)
-    c.lastSentAt = config.now()
-    c.expiresAt = c.lastSentAt + c.ttlMs
+    c.lastSentAt = sentAt
+    c.expiresAt = sentAt + c.ttlMs
     c.attempts = 0
-    config.mailer.send({ to: c.to, purpose: c.purpose, subject: SUBJECTS[c.purpose] || 'Mã OTP', code, challengeId: c.id, text: `Mã OTP của bạn là ${code}. Mã hết hạn sau ${Math.round(c.ttlMs / 60000)} phút. Không chia sẻ mã này cho bất kỳ ai.` })
   }
   function get(challengeId, purpose) {
     sweep()
@@ -83,21 +116,21 @@ function createOtpService(options = {}) {
     maskEmail,
     maskPhone,
     // Tạo phiên mới; phiên cũ cùng mục đích + người nhận (+ khóa) bị hủy.
-    issue({ purpose, to, channel = 'email', key = '', data = {}, maxAttempts = config.maxAttempts, ttlMs = config.ttlMs }) {
+    async issue({ purpose, to, channel = 'email', key = '', data = {}, maxAttempts = config.maxAttempts, ttlMs = config.ttlMs }) {
       sweep()
       for (const [id, c] of challenges) if (c.purpose === purpose && c.to === to && c.key === key && !c.consumed) challenges.delete(id)
       const c = { id: randomBytes(16).toString('hex'), purpose, to, channel, key, data, maxAttempts, ttlMs, attempts: 0, resendCount: 0, consumed: false, result: null }
-      deliver(c)
+      await deliver(c)
       challenges.set(c.id, c)
       return publicView(c)
     },
-    resend(challengeId, purpose) {
+    async resend(challengeId, purpose) {
       const c = get(challengeId, purpose)
       if (c.consumed) fail('Mã đã được sử dụng', 409)
       if (config.now() < c.lastSentAt + config.resendCooldownMs) fail(`Vui lòng chờ ${publicView(c).resendAfter} giây trước khi gửi lại mã`, 429)
       if (c.resendCount >= config.maxResends) { challenges.delete(c.id); fail('Đã gửi lại quá số lần cho phép. Vui lòng thực hiện lại từ đầu.', 429) }
+      await deliver(c)
       c.resendCount++
-      deliver(c)
       return publicView(c)
     },
     // Trả về phiên khi mã đúng; ném lỗi kèm attemptsLeft khi sai.
@@ -123,4 +156,4 @@ function createOtpService(options = {}) {
   }
 }
 
-module.exports = { createOtpService, createDemoMailer, maskEmail, maskPhone }
+module.exports = { createOtpService, createDemoMailer, createResendMailer, maskEmail, maskPhone }

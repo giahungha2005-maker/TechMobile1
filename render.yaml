@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: techmobile1-api
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci && npm run prepare:demo-db
+    startCommand: npm run server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_FILE
+        value: db.demo.json
+      - key: CORS_ORIGIN
+        value: https://techmobile1-web.onrender.com
+      - key: OTP_REGISTER
+        value: "1"
+      - key: OTP_LOGIN
+        value: all
+      - key: DEMO_ADMIN_USERNAME
+        value: admin
+      - key: DEMO_ADMIN_EMAIL
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
+      - key: OTP_FROM_EMAIL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+  - type: web
+    name: techmobile1-web
+    runtime: static
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://techmobile1-api.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

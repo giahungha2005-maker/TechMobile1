@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "server": "node server/index.cjs",
     "migrate:imei": "node scripts/migrate-imei.cjs",
+    "prepare:demo-db": "node scripts/prepare-demo-db.cjs",
     "test": "node --test",
     "test:ui": "node scripts/smoke-ui.cjs",
     "server:test": "node server/index.cjs --test-mode",

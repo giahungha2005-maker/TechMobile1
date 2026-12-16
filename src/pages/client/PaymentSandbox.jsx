@@ -4,11 +4,12 @@ import axios from 'axios'
 import { formatPrice } from '../../utils/formatPrice'
 import { messageOf } from '../../services/operations'
 import { createBankDemoPayment } from '../../utils/payments'
+import { apiBaseUrl } from '../../services/apiBase'
 import OtpStep from '../../components/OtpStep'
 
 // Client riêng cho ngân hàng giả lập: không gửi token đăng nhập của cửa hàng,
 // không dùng interceptor 401 của cửa hàng.
-const bankApi = axios.create({ baseURL: import.meta.env.VITE_API_URL || 'http://127.0.0.1:3000' })
+const bankApi = axios.create({ baseURL: apiBaseUrl })
 const tokenKey = intentId => `sandboxBank:${intentId}`
 
 const RESULT = {

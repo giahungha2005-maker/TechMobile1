@@ -9,6 +9,9 @@ yarn-error.log
 backups/
 db.json.tmp
 db.json.lock
+db.demo.json
+db.demo.json.lock
+db.demo.json.tmp
 browser-artifacts/
 .pytest_cache/
 __pycache__/

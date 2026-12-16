@@ -8,7 +8,7 @@ const { resolveOrderId } = require('./order-ids.cjs')
 const commerce = require('./commerce.cjs')
 const { findEntity, findVariant, createIdAllocator, nextEntityId } = require('./entity-ids.cjs')
 const reports = require('./reports.cjs')
-const { createOtpService, createDemoMailer } = require('./otp.cjs')
+const { createOtpService, createDemoMailer, createResendMailer } = require('./otp.cjs')
 const { hashPassword, verifyPassword, isHashed } = require('./passwords.cjs')
 const { createSandboxBank, verifySignature, loadSeed } = require('./sandbox-bank.cjs')
 const { same, requireThat, staff, admin, id, command, projectProducts } = domain
@@ -24,6 +24,20 @@ function createApp(store, options = {}) {
   const mailer = options.mailer || createDemoMailer({ log: options.logOtp ?? false })
   const otp = options.otpService || createOtpService({ mailer, ...options.otpConfig })
   const bankSecret = options.bankSecret || randomBytes(32).toString('hex')
+  const allowedOrigins = (process.env.CORS_ORIGIN || '*').split(',').map(origin => origin.trim()).filter(Boolean)
+  app.use((req, res, next) => {
+    const origin = req.headers.origin
+    if (allowedOrigins.includes('*')) res.setHeader('Access-Control-Allow-Origin', '*')
+    else if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin)
+      res.setHeader('Vary', 'Origin')
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Idempotency-Key,X-Sandbox-Bank-Token,X-Sandbox-Signature')
+    if (req.method === 'OPTIONS') return res.sendStatus(204)
+    next()
+  })
+  app.get('/health', (req, res) => res.json({ status: 'ok' }))
   const createSession = user => {
     const token = randomBytes(32).toString('hex')
     sessions.set(token, { userId: String(user.id), expires: Date.now() + 8 * 60 * 60 * 1000 })
@@ -61,7 +75,7 @@ function createApp(store, options = {}) {
       const current = db.users.find(u => same(u.id, user.id)); if (current && !isHashed(current.password)) current.password = hashPassword(password); return { upgraded: true }
     }).catch(() => {})
     if (!needsLoginOtp(user)) return res.json(createSession(user))
-    const challenge = otp.issue({ purpose: 'login', to: user.email, key: String(user.id), data: { userId: String(user.id) } })
+    const challenge = await otp.issue({ purpose: 'login', to: user.email, key: String(user.id), data: { userId: String(user.id) } })
     res.json({ otpRequired: true, ...challenge })
   }))
   app.post('/auth/login/verify', handler((req, res) => {
@@ -71,9 +85,9 @@ function createApp(store, options = {}) {
     requireThat(user && user.status !== 'blocked', 'Tài khoản đã bị khóa hoặc không còn tồn tại', 403)
     res.json(otp.consume(challenge, createSession(user)))
   }))
-  app.post('/auth/otp/resend', handler((req, res) => {
+  app.post('/auth/otp/resend', handler(async (req, res) => {
     requireThat(['register', 'login'].includes(req.body.purpose), 'Yêu cầu gửi lại mã không hợp lệ')
-    res.json(otp.resend(req.body.challengeId, req.body.purpose))
+    res.json(await otp.resend(req.body.challengeId, req.body.purpose))
   }))
   if (options.devOutbox) app.get('/__dev/outbox', handler((req, res) => {
     // Chỉ bật ở chế độ kiểm thử (npm run server:test): cho pytest đọc mã OTP đã gửi.
@@ -103,7 +117,7 @@ function createApp(store, options = {}) {
     // Kiểm tra trùng trước khi gửi mã (không ghi gì); kiểm lại trong transaction khi tạo.
     validateUser(store.state, user, null)
     if (!otpMode.register) return res.status(201).json({ otpRequired: false, user: await createCustomer(req.headers['idempotency-key'] || id(), { username: user.username, email: user.email }, user, false) })
-    res.json({ otpRequired: true, ...otp.issue({ purpose: 'register', to: user.email, key: user.username.toLowerCase(), data: { user } }) })
+    res.json({ otpRequired: true, ...await otp.issue({ purpose: 'register', to: user.email, key: user.username.toLowerCase(), data: { user } }) })
   }))
   app.post('/auth/register/verify', handler(async (req, res) => {
     const challenge = otp.verify(req.body.challengeId, req.body.otp, 'register')
@@ -321,6 +335,34 @@ function createApp(store, options = {}) {
     })
     res.json(result)
   }))
+  for (const collection of ['categories', 'coupons', 'users']) app.delete(`/${collection}/:id`, handler(async (req, res) => {
+    const actor = authenticated(req)
+    admin(actor)
+    const result = await transact(req, `delete-${collection}`, { id: req.params.id }, db => {
+      const entity = findEntity(db, collection, req.params.id)
+      requireThat(entity, 'Không tìm thấy dữ liệu', 404)
+      if (collection === 'categories') {
+        requireThat(!db.products.some(product => same(product.categoryId, entity.id)), 'Danh mục còn sản phẩm liên kết; hãy chuyển sản phẩm sang danh mục khác trước khi xóa.', 409)
+      } else if (collection === 'coupons') {
+        requireThat(!db.orders.some(order => same(order.coupon?.code, entity.code)), 'Mã giảm giá đã được lưu trong lịch sử đơn hàng và không thể xóa.', 409)
+      } else {
+        const userId = String(entity.id)
+        const hasHistory = db.orders.some(order => same(order.userId, userId) || (order.history || []).some(entry => same(entry.actorId, userId)) || (order.paymentHistory || []).some(entry => same(entry.actorId, userId))) ||
+          db.reviews.some(review => same(review.userId, userId)) ||
+          db.warranties.some(warranty => same(warranty.customerId, userId)) ||
+          db.warrantyClaims.some(claim => same(claim.receivedBy, userId) || (claim.history || []).some(entry => same(entry.actorId, userId))) ||
+          db.devices.some(device => same(device.receivedBy, userId) || same(device.assignment?.allocatedBy, userId) || (device.assignmentHistory || []).some(entry => same(entry.actorId, userId))) ||
+          db.inventoryOperations.some(operation => same(operation.actorId, userId)) ||
+          (db.purchaseReceipts || []).some(receipt => same(receipt.createdBy, userId) || same(receipt.confirmedBy, userId) || (receipt.history || []).some(entry => same(entry.actorId, userId)))
+        requireThat(!hasHistory, 'Tài khoản có lịch sử nghiệp vụ; hãy khóa tài khoản thay vì xóa.', 409)
+        requireThat(!same(actor.id, userId), 'Không thể xóa tài khoản đang đăng nhập.', 409)
+        requireThat(entity.role !== 'admin' || db.users.some(user => !same(user.id, userId) && user.role === 'admin' && user.status === 'active'), 'Phải giữ ít nhất một admin hoạt động.', 409)
+      }
+      db[collection] = db[collection].filter(item => !same(item.id, entity.id))
+      return { id: entity.id, deleted: true }
+    })
+    res.json(result)
+  }))
   for (const collection of ['categories', 'reviews', 'coupons']) app.get('/' + collection + '/:id', handler((req, res) => {
     const entity = findEntity(store.state, collection, req.params.id)
     requireThat(entity, 'Không tìm thấy dữ liệu', 404); res.json(entity)
@@ -364,7 +406,16 @@ if (require.main === module) {
     bankSecret: process.env.SANDBOX_BANK_SECRET,
     bankSeedFile: process.env.SANDBOX_BANK_SEED
   }
+  if ((options.otp.register || options.otp.login !== 'off') && (!env('RESEND_API_KEY', '') || !env('OTP_FROM_EMAIL', ''))) {
+    throw new Error('Bật OTP thì cần cấu hình RESEND_API_KEY và OTP_FROM_EMAIL')
+  }
+  options.mailer = createResendMailer({
+    apiKey: env('RESEND_API_KEY', ''),
+    from: env('OTP_FROM_EMAIL', ''),
+    phoneMailer: createDemoMailer({ log: options.logOtp })
+  })
   console.log(`OTP: đăng ký ${options.otp.register ? 'bật' : 'tắt'}, đăng nhập ${options.otp.login}${testMode ? ' · CHẾ ĐỘ KIỂM THỬ (db: .test-data/db.test.json)' : ''}`)
-  createApp(createStore(initial, file), options).listen(Number(process.env.PORT || 3000), '127.0.0.1', () => console.log('TechMobile json-server: http://localhost:' + (process.env.PORT || 3000)))
+  const host = process.env.HOST || '127.0.0.1'
+  createApp(createStore(initial, file), options).listen(Number(process.env.PORT || 3000), host, () => console.log(`TechMobile json-server: http://${host}:${process.env.PORT || 3000}`))
 }
 module.exports = { createApp }
