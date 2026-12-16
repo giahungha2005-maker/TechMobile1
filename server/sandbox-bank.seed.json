@@ -1,0 +1,8 @@
+{
+  "_note": "Tài khoản NGÂN HÀNG GIẢ LẬP TechBank Sandbox, chỉ dùng cho demo/kiểm thử. Không phải dữ liệu ngân hàng thật. Số dư reset mỗi lần khởi động server.",
+  "accounts": [
+    { "username": "demo_bank", "password": "bank123", "holderName": "KHACH HANG DEMO", "accountNo": "TBS-0001-8888", "phone": "0900000001", "balance": 500000000, "status": "active" },
+    { "username": "demo_poor", "password": "bank123", "holderName": "TAI KHOAN IT TIEN", "accountNo": "TBS-0002-1111", "phone": "0900000002", "balance": 100000, "status": "active" },
+    { "username": "demo_locked", "password": "bank123", "holderName": "TAI KHOAN BI KHOA", "accountNo": "TBS-0003-0000", "phone": "0900000003", "balance": 500000000, "status": "locked" }
+  ]
+}

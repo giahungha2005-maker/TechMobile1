@@ -1,0 +1,105 @@
+# Xác thực OTP và thanh toán ngân hàng demo (16/12/2026)
+
+Tài liệu mô tả hai tính năng bảo mật thêm vào nguyên mẫu: OTP qua email khi đăng ký/đăng nhập, và thanh toán `BANK_DEMO` qua ngân hàng **giả lập** TechBank Sandbox. Phần thêm không đổi schema cũ và không migration `db.json`.
+
+## 1. OTP đăng ký / đăng nhập
+
+**Module:** `server/otp.cjs`.
+
+- Phiên OTP chỉ nằm trong bộ nhớ, giống phiên đăng nhập. Không ghi `db.json`, không đi qua `store.transact`, mất khi restart.
+- Mã gồm 6 chữ số, sinh bằng `crypto.randomInt`. Server chỉ lưu `sha256(challengeId:code)` và so sánh bằng `timingSafeEqual`.
+- Mặc định:
+  - Mã hết hạn sau 5 phút.
+  - Sai 5 lần thì khóa phiên; muốn tiếp tục phải gửi lại mã.
+  - Gửi lại mã phải chờ 30 giây; tối đa 3 lần.
+  - Gửi lại thì mã cũ mất hiệu lực. Tạo phiên mới cho cùng email và mục đích thì phiên cũ bị hủy.
+- Bấm xác nhận hai lần với cùng mã thì nhận lại đúng kết quả lần đầu; không tạo trùng tài khoản hay phiên.
+- Hộp thư demo: in mã ra console server. Chỉ ở `--test-mode` (hoặc `OTP_DEV_OUTBOX=1`) mới mở `GET /__dev/outbox`.
+
+**Các endpoint:**
+
+| Endpoint | Ghi chú |
+|---|---|
+| `POST /auth/register/start` | Chuẩn hóa và kiểm tra dữ liệu, báo trùng email/username **trước khi** gửi mã. Mật khẩu được băm ngay ở bước này |
+| `POST /auth/register/verify` | Tạo tài khoản trong transaction với mã thao tác `register-otp:<challengeId>`; kiểm trùng lại để chống race; ghi `emailVerifiedAt` |
+| `POST /auth/register` (cũ) | Khi bật OTP đăng ký thì trả 410, để không có đường tạo tài khoản bỏ qua bước xác thực email |
+| `POST /auth/login` | Sai mật khẩu thì 401, không gửi mã. Đúng mật khẩu và OTP đang bật thì trả `{ otpRequired, challengeId, maskedTo, ... }`, chưa cấp token |
+| `POST /auth/login/verify` | Kiểm tra lại tài khoản có bị khóa không rồi mới tạo phiên |
+| `POST /auth/otp/resend` | `{ challengeId, purpose: 'register' \| 'login' }` |
+
+**Cấu hình:** `createApp(store, options)` mặc định **tắt** OTP, để test và fixture cũ giữ nguyên hành vi. `npm run server` bật theo biến môi trường:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `OTP_REGISTER` | `1` | Bật OTP khi đăng ký |
+| `OTP_LOGIN` | `all` | `off` \| `customer` \| `all` |
+| `OTP_TTL` | `300` | Thời gian sống của mã (giây) |
+| `OTP_RESEND_COOLDOWN` | `30` | Thời gian chờ gửi lại (giây) |
+| `OTP_LOG` | `1` | In mã ra console |
+| `OTP_DEV_OUTBOX` | `0` | Mở hộp thư `/__dev/outbox` |
+
+## 2. Mật khẩu và hồ sơ
+
+- `server/passwords.cjs` băm mật khẩu bằng scrypt có salt (không thêm dependency).
+- Mật khẩu demo cũ dạng chữ thường vẫn đăng nhập được, và được băm lại ở lần đăng nhập thành công đầu tiên khi chạy `npm run server`. Tùy chọn này là `upgradeLegacyPasswords` và tắt trong `createApp` mặc định, vì test yêu cầu thao tác đăng nhập không ghi dữ liệu.
+- API `/users` không trả trường `password` cho bất kỳ vai trò nào, kể cả admin.
+  - Admin sửa tài khoản mà để trống mật khẩu thì mật khẩu được giữ nguyên.
+  - Đặt mật khẩu mới thì luôn được băm.
+- `PUT /auth/profile`: đổi email hoặc mật khẩu phải gửi kèm `currentPassword` đúng. Đổi email thì đặt lại `emailVerifiedAt = null`.
+
+## 3. Thanh toán `BANK_DEMO` qua TechBank Sandbox
+
+TechBank Sandbox là ngân hàng **hư cấu**, ghi rõ "NGÂN HÀNG GIẢ LẬP". Không dùng tên, logo hay giao diện của ngân hàng thật, và chỉ nhận các tài khoản trong `server/sandbox-bank.seed.json`. Trang thanh toán luôn hiện cảnh báo không nhập thông tin ngân hàng thật.
+
+**Phương thức `BANK` (chuyển khoản thủ công) giữ nguyên quy tắc cũ:** staff đánh dấu thủ công. `BANK_DEMO` là phương thức riêng; chủ dự án duyệt ngoại lệ "cổng thanh toán demo" cho riêng phương thức này.
+
+**Luồng:**
+
+```
+Checkout (BANK_DEMO) → place: đơn pending, unpaid
+  → POST /payments/intents {orderId}          số tiền lấy từ order.totalPrice ở server
+  → /pay/:intentId (PaymentSandbox.jsx)
+     1. POST /sandbox-bank/intents/:id/login   → bankToken riêng (header X-Sandbox-Bank-Token)
+     2. POST .../confirm                       kiểm tra số dư + kiểm tra đơn → gửi OTP tới SĐT
+     3. POST .../verify {otp}                  trừ tiền → callback ký HMAC về cửa hàng
+  → recordGatewayPayment trong store.transact (mã thao tác bank-callback:<transactionRef>)
+```
+
+**Trạng thái giao dịch:** `created → authenticated → otp_sent → succeeded | failed | expired | cancelled | refunded`.
+
+**Quy tắc chống lỗi và xung đột:**
+
+- **Giao dịch:**
+  - Mỗi đơn có tối đa một giao dịch thành công.
+  - Mở hai tab thì dùng lại giao dịch đang còn hiệu lực.
+  - Giao dịch hết hạn sau 15 phút; phiên ngân hàng hết hạn sau 10 phút.
+- **Đăng nhập và OTP ngân hàng:**
+  - Sai mật khẩu ngân hàng 5 lần thì tạm khóa 15 phút.
+  - OTP thanh toán sống 2 phút; sai 3 lần thì giao dịch chuyển `failed`.
+  - Bấm xác nhận hai lần không trừ tiền hai lần: có cờ `processing` đặt trước mọi `await`.
+  - Lỗi ngân hàng **không dùng 401**, và trang ngân hàng dùng axios client riêng, nên khách không bị đăng xuất khỏi cửa hàng.
+- **Callback:**
+  - Phải có chữ ký HMAC hợp lệ (`SANDBOX_BANK_SECRET`; nếu không đặt thì sinh ngẫu nhiên mỗi lần chạy).
+  - Phải khớp đơn, số tiền và trạng thái. Callback lặp lại chỉ ghi nhận một lần.
+  - `recordGatewayPayment` không nằm trong `command()`, nên không gọi được qua `/commands/:action`.
+- **Hủy đơn và hoàn tiền:**
+  - Đơn bị hủy giữa chừng: cửa hàng từ chối, ngân hàng tự hoàn tiền, giao dịch chuyển `refunded`, đơn giữ `unpaid`.
+  - Hủy đơn qua `/commands/cancel` thì các giao dịch đang mở của đơn đó bị hủy theo.
+- **Nghiệp vụ đơn hàng:**
+  - Đơn `BANK_DEMO` chưa thanh toán thì không chuyển `confirmed → shipping` được; nút "Giao hàng" bị khóa.
+  - Staff không đổi tay trạng thái thanh toán của `BANK_DEMO`.
+  - Khách không tự hủy đơn đã thanh toán. Staff hủy đơn `BANK_DEMO` đã trả thì đơn được ghi `refundStatus: 'pending'` để hoàn tiền thủ công.
+- **Báo cáo:** `paymentHistory.action = 'sandbox-bank-demo-payment'`, nên `reports.cjs` gắn cờ `demo` cho khoản này.
+- **Dữ liệu ngân hàng:** số dư, phiên và giao dịch của ngân hàng demo nằm trong bộ nhớ và reset khi restart. Trạng thái paid của đơn thì được lưu trong `db.json`.
+
+## 4. Kiểm thử
+
+- `npm test`: `tests/auth-otp.test.cjs` và `tests/payment.test.cjs`, cùng toàn bộ test cũ.
+- `npm run server:test` + `npm run dev` + `pytest -v`: xem `Testing_README.md`.
+
+## 5. Hạn chế còn lại
+
+- **OTP:** không gửi email hay SMS thật; hộp thư demo thay cho SMTP. Muốn gửi thật thì thay `mailer.send` trong `createApp(options.mailer)`.
+- **Phạm vi phiên:** phiên OTP, phiên đăng nhập và dữ liệu ngân hàng demo mất khi restart server.
+- **Hoàn tiền:** `refundStatus: 'pending'` chỉ là ghi nhận; chưa có màn hình xử lý hoàn tiền.
+- **Giới hạn tần suất:** chưa có rate limit theo IP; mới chỉ giới hạn theo phiên OTP và theo tài khoản ngân hàng.
