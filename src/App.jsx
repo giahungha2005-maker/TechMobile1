@@ -15,6 +15,7 @@ import Cart from './pages/client/Cart'
 import Wishlist from './pages/client/Wishlist'
 import Checkout from './pages/client/Checkout'
 import Login from './pages/client/Login'
+import ForgotPassword from './pages/client/ForgotPassword'
 import Register from './pages/client/Register'
 import Profile from './pages/client/Profile'
 import OrderHistory from './pages/client/OrderHistory'
@@ -56,6 +57,7 @@ function App() {
         <Route path="/cart" element={<Cart />} />
         <Route path="/checkout" element={<Checkout />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/register" element={<Register />} />
         <Route path="/orders" element={<OrderHistory />} />
         <Route path="/profile" element={<Profile />} />
