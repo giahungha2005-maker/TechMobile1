@@ -11,6 +11,7 @@ const reports = require('./reports.cjs')
 const { createOtpService, createDemoMailer, createGmailApiMailer } = require('./otp.cjs')
 const { hashPassword, verifyPassword, isHashed } = require('./passwords.cjs')
 const { createSandboxBank, verifySignature, loadSeed } = require('./sandbox-bank.cjs')
+const { buildQrUrl, createPaymentCode, extractOrderId: extractSePayOrderId, verifySignature: verifySePaySignature } = require('./sepay.cjs')
 const { same, requireThat, staff, admin, id, command, projectProducts } = domain
 
 const safeUser = user => Object.fromEntries(Object.entries(user).filter(([key]) => key !== 'password'))
@@ -115,6 +116,17 @@ function createApp(store, options = {}) {
     otpMode.login === 'all' ||
     (user.role === 'admin' && (options.enforceAdminOtp || otpMode.login !== 'off')) ||
     (otpMode.login === 'customer' && user.role === 'customer')
+  app.use('/webhooks/sepay', (req, res, next) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)))
+    req.on('end', () => {
+      req.rawBody = Buffer.concat(chunks).toString('utf8')
+      try { req.body = req.rawBody ? JSON.parse(req.rawBody) : {} } catch { return res.status(400).json({ success: false }) }
+      req._body = true
+      next()
+    })
+    req.on('error', () => res.status(400).json({ success: false }))
+  })
   app.use(jsonServer.defaults({ logger: false, ...(staticDir ? { static: staticDir } : {}) }))
   app.use(jsonServer.bodyParser)
   if (staticDir) app.use((req, res, next) => {
@@ -372,6 +384,88 @@ function createApp(store, options = {}) {
     res.json(await recordBankPayment(req.body))
   }))
   bank.mount(app, handler)
+
+  const sepay = options.sepay && options.sepay.enabled ? options.sepay : null
+  app.get('/payments/sepay/config', handler((req, res) => {
+    res.json(sepay ? { enabled: true, bankCode: sepay.bankCode, accountName: sepay.accountName, storeName: sepay.storeName } : { enabled: false })
+  }))
+  app.post('/payments/sepay/intents', handler(async (req, res) => {
+    const actor = authenticated(req)
+    const order = store.state.orders.find(o => same(o.id, resolveOrderId(store.state, req.body.orderId)))
+    requireThat(sepay, 'SePay chưa được cấu hình', 503)
+    requireThat(order && same(order.userId, actor.id), 'Không tìm thấy đơn hàng', 404)
+    requireThat(order.paymentMethod === 'BANK_SEPAY', 'Đơn này không thanh toán qua SePay', 409)
+    requireThat(order.status !== 'cancelled', 'Đơn hàng đã bị hủy', 409)
+    requireThat(order.paymentStatus !== 'paid', 'Đơn hàng đã được thanh toán', 409)
+    const code = order.sepayPayment?.code || createPaymentCode(sepay.prefix, order.id)
+    const intentId = order.sepayPayment?.intentId || id()
+    const qrUrl = buildQrUrl(sepay, code, order.totalPrice)
+    const payment = await store.transact(actor, `sepay-intent:${String(order.id)}:${intentId}`, 'create-sepay-intent', { orderId: order.id, code }, draft => {
+      const saved = draft.orders.find(o => same(o.id, resolveOrderId(draft, order.id)))
+      saved.sepayPayment = {
+        intentId,
+        code,
+        amount: saved.totalPrice,
+        accountNumber: sepay.accountNumber,
+        bankCode: sepay.bankCode,
+        accountName: sepay.accountName,
+        qrUrl,
+        createdAt: now()
+      }
+      return saved.sepayPayment
+    })
+    res.status(201).json({ ...payment, orderId: order.id, amount: order.totalPrice, status: 'pending' })
+  }))
+  app.get('/payments/sepay/intents/:intentId', handler((req, res) => {
+    const actor = authenticated(req)
+    const order = store.state.orders.find(o => o.sepayPayment?.intentId === req.params.intentId)
+    requireThat(order && same(order.userId, actor.id), 'Không tìm thấy giao dịch thanh toán', 404)
+    res.json({
+      id: req.params.intentId,
+      orderId: order.id,
+      code: order.sepayPayment.code,
+      amount: order.sepayPayment.amount,
+      accountNumber: order.sepayPayment.accountNumber,
+      bankCode: order.sepayPayment.bankCode,
+      accountName: order.sepayPayment.accountName,
+      qrUrl: order.sepayPayment.qrUrl,
+      status: order.paymentStatus === 'paid' ? 'paid' : 'pending',
+      paymentRef: order.paymentRef || null
+    })
+  }))
+  app.post('/webhooks/sepay', handler(async (req, res) => {
+    requireThat(sepay, 'SePay chưa được cấu hình', 503)
+    const signature = req.headers['x-sepay-signature']
+    const timestamp = req.headers['x-sepay-timestamp']
+    requireThat(verifySePaySignature(sepay.webhookSecret, timestamp, req.rawBody, signature), 'Chữ ký SePay không hợp lệ', 401)
+    const payload = req.body || {}
+    if (payload.transferType !== 'in') return res.status(200).json({ success: true, status: 'ignored', reason: 'not_incoming' })
+    if (payload.accountNumber !== sepay.accountNumber) return res.status(200).json({ success: true, status: 'ignored', reason: 'account_mismatch' })
+    const orderId = extractSePayOrderId(payload, sepay.prefix)
+    if (!orderId) return res.status(200).json({ success: true, status: 'ignored', reason: 'code_mismatch' })
+    const order = store.state.orders.find(o => same(o.id, resolveOrderId(store.state, orderId)))
+    if (!order || order.paymentMethod !== 'BANK_SEPAY' || order.sepayPayment?.code !==
+      (payload.code ? String(payload.code).trim() : order.sepayPayment.code)) {
+      return res.status(200).json({ success: true, status: 'ignored', reason: 'code_mismatch' })
+    }
+    const paymentCode = order.sepayPayment.code
+    const amount = Number(payload.transferAmount)
+    if (!Number.isSafeInteger(amount) || amount !== order.totalPrice) return res.status(200).json({ success: true, status: 'ignored', reason: 'amount_mismatch' })
+    if (payload.id === undefined || payload.id === null || String(payload.id).length === 0) return res.status(200).json({ success: true, status: 'ignored', reason: 'missing_transaction_id' })
+    const transactionRef = payload.referenceCode ? String(payload.referenceCode) : `SEPAY-${String(payload.id)}`
+    const operationId = `sepay-webhook:${String(payload.id)}`
+    if (store.state.inventoryOperations.some(operation => operation.id === operationId)) {
+      return res.status(200).json({ success: true, status: 'duplicate' })
+    }
+    const result = await store.transact(
+      { id: 'sepay-webhook' },
+      operationId,
+      'sepay-webhook',
+      { orderId: order.id, paymentCode, amount, transactionRef, intentId: order.sepayPayment.intentId },
+      db => domain.recordSePayPayment(db, { orderId: order.id, paymentCode, amount, transactionRef, intentId: order.sepayPayment.intentId })
+    )
+    res.status(200).json({ success: true, status: result.status })
+  }))
   app.post('/purchaseReceipts/import-preview', handler((req, res) => {
     admin(authenticated(req)); res.json(require('./receipt-import.cjs').preview(store.state, req.body.rows))
   }))
@@ -590,7 +684,20 @@ if (require.main === module) {
     logOtp: env('OTP_LOG', '1') !== '0',
     otpConfig: { resendCooldownMs: Number(env('OTP_RESEND_COOLDOWN', testMode ? 2 : 30)) * 1000, ttlMs: Number(env('OTP_TTL', 300)) * 1000 },
     bankSecret: process.env.SANDBOX_BANK_SECRET,
-    bankSeedFile: process.env.SANDBOX_BANK_SEED
+    bankSeedFile: process.env.SANDBOX_BANK_SEED,
+    sepay: env('SEPAY_ENABLED', '0') === '1' ? {
+      enabled: true,
+      webhookSecret: env('SEPAY_WEBHOOK_SECRET', ''),
+      accountNumber: env('SEPAY_ACCOUNT_NUMBER', ''),
+      bankCode: env('SEPAY_BANK_CODE', ''),
+      accountName: env('SEPAY_ACCOUNT_NAME', ''),
+      storeName: env('SEPAY_STORE_NAME', 'TechMobile'),
+      prefix: env('SEPAY_PAYMENT_PREFIX', 'TM'),
+      template: env('SEPAY_QR_TEMPLATE', 'compact')
+    } : null
+  }
+  if (options.sepay && (!options.sepay.webhookSecret || !options.sepay.accountNumber || !options.sepay.bankCode)) {
+    throw new Error('SEPAY_ENABLED bật thì cần SEPAY_WEBHOOK_SECRET, SEPAY_ACCOUNT_NUMBER và SEPAY_BANK_CODE')
   }
   if ((options.otp.register || options.otp.login !== 'off' || options.enforceAdminOtp) &&
     (!env('GMAIL_OAUTH_CLIENT_ID', '') || !env('GMAIL_OAUTH_CLIENT_SECRET', '') ||

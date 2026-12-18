@@ -111,7 +111,57 @@ Checkout (BANK_DEMO) → place: đơn pending, unpaid
 - **Báo cáo:** `paymentHistory.action = 'sandbox-bank-demo-payment'`, nên `reports.cjs` gắn cờ `demo` cho khoản này.
 - **Dữ liệu ngân hàng:** số dư, phiên và giao dịch của ngân hàng demo nằm trong bộ nhớ và reset khi restart. Trạng thái paid của đơn thì được lưu trong `db.json`.
 
-## 5. Kiểm thử
+## 5. Thanh toán `BANK_SEPAY` bằng SePay/VietQR
+
+`BANK_SEPAY` là phương thức thật độc lập với `BANK` và `BANK_DEMO`.
+
+- Checkout tạo đơn với `paymentStatus='unpaid'`.
+- Backend tạo mã thanh toán `TM<orderId>` và URL ảnh VietQR động theo số tiền server của đơn.
+- QR không xác nhận thanh toán. Chỉ webhook SePay hợp lệ mới đổi đơn sang `paid`.
+- Chỉ admin/staff có quyền quản trị; họ không thể đổi thủ công `BANK_SEPAY`.
+- Đơn chưa paid không được chuyển sang giao hàng.
+- Khách không thể tự hủy đơn đã paid; staff hủy và ghi `refundStatus='pending'`.
+
+### Biến môi trường
+
+Không hardcode secret hoặc thông tin nhận tiền trong source:
+
+| Biến | Bắt buộc | Ý nghĩa |
+|---|---|---|
+| `SEPAY_ENABLED` | Có | `1` để bật `BANK_SEPAY` |
+| `SEPAY_WEBHOOK_SECRET` | Có | Secret HMAC của webhook |
+| `SEPAY_ACCOUNT_NUMBER` | Có | Số tài khoản nhận |
+| `SEPAY_BANK_CODE` | Có | Mã ngân hàng cho VietQR |
+| `SEPAY_ACCOUNT_NAME` | Không | Tên chủ tài khoản hiển thị |
+| `SEPAY_STORE_NAME` | Không | Tên cửa hàng hiển thị trong QR |
+| `SEPAY_PAYMENT_PREFIX` | Không | Tiền tố mã đơn, mặc định `TM` |
+| `SEPAY_QR_TEMPLATE` | Không | Template VietQR, mặc định `compact` |
+
+Đăng ký webhook công khai:
+
+```text
+POST https://<domain-techmobile>/webhooks/sepay
+```
+
+Server yêu cầu header `X-SePay-Signature` dạng `sha256=<hex>` và `X-SePay-Timestamp`. Chữ ký được xác minh trên `timestamp + "." + raw JSON body`.
+
+Webhook chỉ ghi paid khi:
+
+- chữ ký hợp lệ;
+- `transferType='in'`;
+- `accountNumber` khớp tài khoản cấu hình;
+- mã thanh toán trích ra đúng `TM<orderId>`;
+- `transferAmount` bằng đúng `order.totalPrice`;
+- mã giao dịch `id` hoặc `referenceCode` tồn tại.
+
+Các payload trùng `id` SePay được ghi một lần bằng transaction log `inventoryOperations`. Replay hoặc retry không ghi payment history thêm lần nữa.
+
+## 6. Kiểm thử
+
+- `npm test`: `tests/auth-otp.test.cjs`, `tests/forgot-password.test.cjs` và `tests/payment.test.cjs`, cùng toàn bộ test cũ.
+- `npm run server:test` + `npm run dev` + `pytest -v`: xem `Testing_README.md`.
+
+## 7. Hạn chế còn lại
 
 - `npm test`: `tests/auth-otp.test.cjs`, `tests/forgot-password.test.cjs` và `tests/payment.test.cjs`, cùng toàn bộ test cũ.
 - `npm run server:test` + `npm run dev` + `pytest -v`: xem `Testing_README.md`.

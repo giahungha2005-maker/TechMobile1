@@ -20,6 +20,7 @@ import Register from './pages/client/Register'
 import Profile from './pages/client/Profile'
 import OrderHistory from './pages/client/OrderHistory'
 import PaymentSandbox from './pages/client/PaymentSandbox'
+import PaymentSePay from './pages/client/PaymentSePay'
 
 import Dashboard from './pages/admin/Dashboard'
 import ProductManager from './pages/admin/ProductManager'
@@ -62,6 +63,7 @@ function App() {
         <Route path="/orders" element={<OrderHistory />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/pay/:intentId" element={<PaymentSandbox />} />
+        <Route path="/pay-sepay/:intentId" element={<PaymentSePay />} />
 
         {/* Admin */}
         <Route

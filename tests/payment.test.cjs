@@ -5,6 +5,7 @@ const { migrate } = require('../scripts/migrate-imei.cjs')
 const { createApp } = require('../server/index.cjs')
 const { createDemoMailer } = require('../server/otp.cjs')
 const { sign } = require('../server/sandbox-bank.cjs')
+const { sign: signSePay } = require('../server/sepay.cjs')
 const { id } = require('../server/domain.cjs')
 
 const admin = { id: 'admin', role: 'admin', status: 'active', fullName: 'Admin', username: 'admin', email: 'admin@test.invalid', phone: 'fixture', password: 'fixture-password' }
@@ -19,7 +20,21 @@ const fixture = () => migrate({ users: [admin, customer], products: [{ id: 'p', 
 async function start(t) {
   const mailer = createDemoMailer({ log: false })
   const store = createStore(fixture())
-  const server = createApp(store, { mailer, bankAccounts: accounts, bankSecret: 'fixture-secret' }).listen(0, '127.0.0.1')
+  const server = createApp(store, {
+    mailer,
+    bankAccounts: accounts,
+    bankSecret: 'fixture-secret',
+    sepay: {
+      enabled: true,
+      webhookSecret: 'fixture-sepay-secret',
+      accountNumber: '123456789',
+      bankCode: 'Vietcombank',
+      accountName: 'TECHMOBILE',
+      storeName: 'TechMobile',
+      prefix: 'TM',
+      template: 'compact'
+    }
+  }).listen(0, '127.0.0.1')
   await new Promise(resolve => server.once('listening', resolve))
   t.after(() => new Promise(resolve => server.close(resolve)))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -127,4 +142,89 @@ test('đơn bị hủy giữa lúc khách đang nhập OTP: ngân hàng hoàn ti
   const r = await call(`/sandbox-bank/intents/${i.id}/verify`, { otp: code('0900000001') }, h)
   assert.equal(r.body.status, 'refunded'); assert.equal(r.body.account.balance, 1000)
   assert.equal(store.state.orders[0].paymentStatus, 'unpaid')
+})
+
+test('SePay/VietQR: QR đúng đơn/số tiền, webhook hợp lệ paid và replay không ghi trùng', async t => {
+  const { store, call, auth, token, order } = await start(t)
+  const o = await order('BANK_SEPAY')
+  const created = await call('/payments/sepay/intents', { orderId: o.id }, auth(token))
+  assert.equal(created.status, 201)
+  assert.equal(created.body.orderId, o.id)
+  assert.equal(created.body.amount, 100)
+  assert.equal(created.body.code, `TM${o.id}`)
+  assert.match(created.body.qrUrl, /acc=123456789/)
+  assert.match(created.body.qrUrl, /amount=100/)
+  assert.match(created.body.qrUrl, /des=TM/)
+
+  const timestamp = String(Math.floor(Date.now() / 1000))
+  const body = {
+    id: 92704,
+    gateway: 'Vietcombank',
+    transactionDate: '2026-12-18 09:30:00',
+    accountNumber: '123456789',
+    subAccount: '',
+    code: `TM${o.id}`,
+    content: `TM${o.id} thanh toan`,
+    transferType: 'in',
+    transferAmount: 100,
+    referenceCode: 'FT-SEPAY-92704'
+  }
+  const rawBody = JSON.stringify(body)
+  const headers = {
+    'x-sepay-signature': signSePay('fixture-sepay-secret', timestamp, rawBody),
+    'x-sepay-timestamp': timestamp
+  }
+  const first = await call('/webhooks/sepay', body, headers)
+  assert.equal(first.status, 200)
+  assert.equal(first.body.status, 'accepted')
+  assert.equal(store.state.orders.find(x => x.id === o.id).paymentStatus, 'paid')
+
+  const replay = await call('/webhooks/sepay', body, headers)
+  assert.equal(replay.body.status, 'duplicate')
+  assert.equal(store.state.orders.find(x => x.id === o.id).paymentHistory.length, 1)
+})
+
+test('SePay: sai chữ ký, tài khoản, mã đơn và số tiền không được paid', async t => {
+  const { store, call, auth, token, order } = await start(t)
+  const o = await order('BANK_SEPAY')
+  await call('/payments/sepay/intents', { orderId: o.id }, auth(token))
+  const timestamp = String(Math.floor(Date.now() / 1000))
+  const makeBody = overrides => ({
+    id: 92705,
+    accountNumber: '123456789',
+    code: `TM${o.id}`,
+    content: `TM${o.id}`,
+    transferType: 'in',
+    transferAmount: 100,
+    referenceCode: 'FT-SEPAY-92705',
+    ...overrides
+  })
+  const invalid = makeBody({ transferAmount: 99 })
+  const invalidHeaders = {
+    'x-sepay-signature': signSePay('wrong-secret', timestamp, JSON.stringify(invalid)),
+    'x-sepay-timestamp': timestamp
+  }
+  assert.equal((await call('/webhooks/sepay', invalid, invalidHeaders)).status, 401)
+
+  const wrongAccount = makeBody({ accountNumber: '999' })
+  const wrongAccountHeaders = {
+    'x-sepay-signature': signSePay('fixture-sepay-secret', timestamp, JSON.stringify(wrongAccount)),
+    'x-sepay-timestamp': timestamp
+  }
+  assert.equal((await call('/webhooks/sepay', wrongAccount, wrongAccountHeaders)).body.reason, 'account_mismatch')
+
+  const wrongCode = makeBody({ code: 'TM9999999999999', content: 'TM9999999999999' })
+  const wrongCodeHeaders = {
+    'x-sepay-signature': signSePay('fixture-sepay-secret', timestamp, JSON.stringify(wrongCode)),
+    'x-sepay-timestamp': timestamp
+  }
+  assert.equal((await call('/webhooks/sepay', wrongCode, wrongCodeHeaders)).body.reason, 'code_mismatch')
+
+  const wrongAmount = makeBody({ transferAmount: 99 })
+  const wrongAmountHeaders = {
+    'x-sepay-signature': signSePay('fixture-sepay-secret', timestamp, JSON.stringify(wrongAmount)),
+    'x-sepay-timestamp': timestamp
+  }
+  assert.equal((await call('/webhooks/sepay', wrongAmount, wrongAmountHeaders)).body.reason, 'amount_mismatch')
+  assert.equal(store.state.orders.find(x => x.id === o.id).paymentStatus, 'unpaid')
 })

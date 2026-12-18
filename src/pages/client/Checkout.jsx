@@ -5,7 +5,7 @@ import { formatPrice } from '../../utils/formatPrice'
 import { getCurrentUser } from '../../utils/auth'
 import { showToast, saveCart } from '../../utils/shopActions'
 import { messageOf, runCommand } from '../../services/operations'
-import { createBankDemoPayment } from '../../utils/payments'
+import { createBankDemoPayment, createSePayPayment } from '../../utils/payments'
 
 function Checkout() {
   const navigate = useNavigate()
@@ -15,6 +15,7 @@ function Checkout() {
   const [submitting, setSubmitting] = useState(false)
   const [couponCode, setCouponCode] = useState('')
   const [appliedCoupon, setAppliedCoupon] = useState(null)
+  const [sepayEnabled, setSepayEnabled] = useState(false)
 
   const [formData, setFormData] = useState({
     receiverName: '',
@@ -37,6 +38,12 @@ function Checkout() {
         note: ''
       })
     }
+  }, [])
+
+  useEffect(() => {
+    api.get('/payments/sepay/config')
+      .then(({ data }) => setSepayEnabled(Boolean(data.enabled)))
+      .catch(() => setSepayEnabled(false))
   }, [])
 
   const productTotal = cart.reduce((total, item) => {
@@ -140,6 +147,15 @@ function Checkout() {
         }
         return
       }
+      if (formData.paymentMethod === 'BANK_SEPAY') {
+        try {
+          navigate(await createSePayPayment(order.id))
+        } catch (error) {
+          showToast(`Đã đặt hàng nhưng chưa mở được trang thanh toán SePay: ${messageOf(error)}. Bạn có thể thanh toán lại trong Đơn hàng.`, 'warning')
+          navigate('/orders')
+        }
+        return
+      }
       showToast('Đặt hàng thành công. Cửa hàng sẽ phân bổ IMEI khi chuẩn bị giao.')
       navigate('/orders')
     } catch (error) { showToast(messageOf(error), 'warning') }
@@ -227,6 +243,7 @@ function Checkout() {
                       <option value="COD">Thanh toán khi nhận hàng</option>
                       <option value="BANK">Chuyển khoản ngân hàng</option>
                       <option value="BANK_DEMO">Ngân hàng demo (TechBank Sandbox)</option>
+                      {sepayEnabled && <option value="BANK_SEPAY">Chuyển khoản ngân hàng tự động (SePay/VietQR)</option>}
                     </select>
                   </div>
 

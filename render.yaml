@@ -35,3 +35,15 @@ services:
         sync: false
       - key: GMAIL_OAUTH_REFRESH_TOKEN
         sync: false
+      - key: SEPAY_ENABLED
+        value: "0"
+      - key: SEPAY_WEBHOOK_SECRET
+        sync: false
+      - key: SEPAY_ACCOUNT_NUMBER
+        sync: false
+      - key: SEPAY_BANK_CODE
+        sync: false
+      - key: SEPAY_ACCOUNT_NAME
+        sync: false
+      - key: SEPAY_PAYMENT_PREFIX
+        value: TM
