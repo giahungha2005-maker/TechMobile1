@@ -16,6 +16,7 @@ function Checkout() {
   const [couponCode, setCouponCode] = useState('')
   const [appliedCoupon, setAppliedCoupon] = useState(null)
   const [sepayEnabled, setSepayEnabled] = useState(false)
+  const [sepayChecked, setSepayChecked] = useState(false)
 
   const [formData, setFormData] = useState({
     receiverName: '',
@@ -44,6 +45,7 @@ function Checkout() {
     api.get('/payments/sepay/config')
       .then(({ data }) => setSepayEnabled(Boolean(data.enabled)))
       .catch(() => setSepayEnabled(false))
+      .finally(() => setSepayChecked(true))
   }, [])
 
   const productTotal = cart.reduce((total, item) => {
@@ -130,6 +132,10 @@ function Checkout() {
     if (submitting) return
     if (!currentUser) { showToast('Bạn cần đăng nhập trước khi thanh toán', 'warning'); navigate('/login'); return }
     if (!cart.length || cart.some(item => !item.variantId)) { showToast('Vui lòng chọn lại phiên bản trong giỏ hàng', 'warning'); navigate('/cart'); return }
+    if (formData.paymentMethod === 'BANK_SEPAY' && !sepayEnabled) {
+      showToast('Thanh toán SePay/VietQR chưa được kích hoạt trên máy chủ.', 'warning')
+      return
+    }
     setSubmitting(true)
     try {
       const order = await runCommand('place', {
@@ -243,8 +249,13 @@ function Checkout() {
                       <option value="COD">Thanh toán khi nhận hàng</option>
                       <option value="BANK">Chuyển khoản ngân hàng</option>
                       <option value="BANK_DEMO">Ngân hàng demo (TechBank Sandbox)</option>
-                      {sepayEnabled && <option value="BANK_SEPAY">Chuyển khoản ngân hàng tự động (SePay/VietQR)</option>}
+                      <option value="BANK_SEPAY">Chuyển khoản ngân hàng tự động (SePay/VietQR)</option>
                     </select>
+                    {sepayChecked && !sepayEnabled && (
+                      <small className="text-warning d-block mt-2">
+                        SePay/VietQR chưa được cấu hình trên máy chủ. QR chỉ khả dụng sau khi đặt biến môi trường SePay và triển khai lại.
+                      </small>
+                    )}
                   </div>
 
                   <div className="mb-3">
