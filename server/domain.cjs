@@ -17,8 +17,8 @@ const owns = (user, order) => requireThat(['admin', 'staff'].includes(user.role)
 const integer = value => Number.isSafeInteger(value) && value > 0
 const held = item => ['held', 'allocated'].includes(item.inventoryState)
 // BANK: chuyển khoản thủ công, staff đánh dấu paid. BANK_DEMO: cổng ngân hàng giả lập
-// TechBank Sandbox, chỉ callback có chữ ký mới ghi nhận paid (xem sandbox-bank.cjs).
-const PAYMENT_METHODS = ['COD', 'BANK', 'BANK_DEMO']
+// TechBank Sandbox. BANK_SEPAY: SePay/VietQR, chỉ webhook có chữ ký mới ghi nhận paid.
+const PAYMENT_METHODS = ['COD', 'BANK', 'BANK_DEMO', 'BANK_SEPAY']
 
 function checksum(prefix) {
   let sum = 0
@@ -230,7 +230,7 @@ function command(db, actor, action, payload) {
       requireThat(order.status !== 'completed' && (actor.role !== 'customer' || order.status === 'pending'), 'Không thể hủy đơn ở trạng thái này', 409)
       requireThat(String(payload.reason || '').trim(), 'Vui lòng nhập lý do hủy')
       requireThat(actor.role !== 'customer' || order.paymentStatus !== 'paid', 'Đơn đã thanh toán. Vui lòng liên hệ cửa hàng để hủy và hoàn tiền.', 409)
-      if (order.paymentStatus === 'paid' && order.paymentMethod === 'BANK_DEMO') { order.refundStatus = 'pending'; order.refundRequestedAt = timestamp }
+      if (order.paymentStatus === 'paid' && ['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod)) { order.refundStatus = 'pending'; order.refundRequestedAt = timestamp }
       const inTransit = ['shipping', 'delivered'].includes(order.status)
       for (const d of devices) { recordAssignment(d, actor, inTransit ? 'return_pending' : 'released', timestamp); d.status = inTransit ? 'return_pending' : 'available'; if (!inTransit) d.assignment = null; d.revision++ }
       for (const item of order.items) item.inventoryState = inTransit ? 'return_pending' : 'released'
@@ -246,7 +246,7 @@ function command(db, actor, action, payload) {
       for (const item of order.items) if (!db.devices.some(d => same(d.assignment?.orderId, order.id) && same(d.assignment?.orderItemId, item.id))) item.inventoryState = 'returned'
     } else if (action === 'payment') {
       staff(actor)
-      requireThat(order.paymentMethod !== 'BANK_DEMO', 'Đơn thanh toán qua ngân hàng demo chỉ được cập nhật tự động từ ngân hàng', 409)
+      requireThat(!['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod), 'Đơn thanh toán qua cổng chỉ được cập nhật tự động từ cổng thanh toán', 409)
       requireThat(order.paymentMethod === 'BANK' && order.status !== 'cancelled', 'Không thể đổi thanh toán của đơn này')
       requireThat(['paid', 'unpaid'].includes(payload.status), 'Trạng thái thanh toán không hợp lệ')
       if (order.paymentStatus === payload.status) return order
@@ -258,7 +258,7 @@ function command(db, actor, action, payload) {
       else staff(actor)
       if (next === 'confirmed') { autoAllocate(db, order, actor, timestamp); order.confirmedAt = timestamp }
       if (next === 'shipping') {
-        requireThat(order.paymentMethod !== 'BANK_DEMO' || order.paymentStatus === 'paid', 'Đơn thanh toán qua ngân hàng demo chưa được thanh toán, chưa thể giao hàng', 409)
+        requireThat(!['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod) || order.paymentStatus === 'paid', 'Đơn thanh toán qua cổng chưa được thanh toán, chưa thể giao hàng', 409)
         order.shippedAt = timestamp
         for (const item of order.items) {
           const allocated = devices.filter(d => same(d.assignment.orderItemId, item.id) && d.status === 'allocated')
@@ -330,4 +330,31 @@ function recordGatewayPayment(db, payload) {
   order.revision = (order.revision || 0) + 1
   return { status: 'accepted', orderId: order.id }
 }
-module.exports = { PAYMENT_METHODS, recordGatewayPayment, id, same, now, fail, requireThat, staff, admin, validImei, demoImei, availability, projectProducts, monthsAfter, issueWarranty, invariant, command, variantOf, productOf }
+
+// Ghi nhận thanh toán SePay. Payload đã được xác minh chữ ký và khớp tài khoản/mã đơn ở index.cjs.
+function recordSePayPayment(db, payload) {
+  const timestamp = now()
+  const order = db.orders.find(o => same(o.id, resolveOrderId(db, payload.orderId)))
+  if (!order || order.paymentMethod !== 'BANK_SEPAY') return { status: 'rejected', reason: 'order_not_found' }
+  if (order.paymentStatus === 'paid') {
+    return order.paymentRef === payload.transactionRef
+      ? { status: 'duplicate', orderId: order.id }
+      : { status: 'rejected', reason: 'already_paid' }
+  }
+  if (order.status === 'cancelled') return { status: 'rejected', reason: 'order_cancelled' }
+  if (!Number.isSafeInteger(payload.amount) || payload.amount !== order.totalPrice) return { status: 'rejected', reason: 'amount_mismatch' }
+  const sepayCode = String(payload.paymentCode || '')
+  if (!sepayCode || order.sepayPayment?.code !== sepayCode) return { status: 'rejected', reason: 'code_mismatch' }
+  order.paymentStatus = 'paid'
+  order.paidAt = timestamp
+  order.paidBy = 'sepay'
+  order.paymentRef = String(payload.transactionRef)
+  order.paymentIntentId = String(payload.intentId)
+  order.history ||= []
+  order.history.push({ id: id(), event: 'payment', at: timestamp, actorId: 'sepay', actorRole: 'gateway', from: order.status, to: order.status, deviceId: null, note: `paid · ${order.paymentRef}` })
+  order.paymentHistory ||= []
+  order.paymentHistory.push({ action: 'sepay-vietqr-payment', at: timestamp, actorId: 'sepay', previousStatus: 'unpaid', status: 'paid', amount: order.totalPrice, transactionRef: order.paymentRef })
+  order.revision = (order.revision || 0) + 1
+  return { status: 'accepted', orderId: order.id }
+}
+module.exports = { PAYMENT_METHODS, recordGatewayPayment, recordSePayPayment, id, same, now, fail, requireThat, staff, admin, validImei, demoImei, availability, projectProducts, monthsAfter, issueWarranty, invariant, command, variantOf, productOf }

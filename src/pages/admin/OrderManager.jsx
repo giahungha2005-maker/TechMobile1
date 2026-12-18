@@ -311,13 +311,13 @@ function OrderManager() {
                   <button
                     className="btn btn-info btn-sm text-dark"
                     onClick={() => handleShippingOrder(order)}
-                    disabled={order.status !== 'confirmed' || busyOrderId === order.id || (order.paymentMethod === 'BANK_DEMO' && order.paymentStatus !== 'paid')}
-                    title={order.paymentMethod === 'BANK_DEMO' && order.paymentStatus !== 'paid' ? 'Chờ khách thanh toán qua ngân hàng demo' : undefined}
+                    disabled={order.status !== 'confirmed' || busyOrderId === order.id || (['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod) && order.paymentStatus !== 'paid')}
+                    title={['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod) && order.paymentStatus !== 'paid' ? 'Chờ khách thanh toán qua cổng thanh toán' : undefined}
                   >
                     Giao hàng
                   </button>
 
-                  {order.paymentMethod === 'BANK_DEMO' && order.paymentStatus !== 'paid' && order.status !== 'cancelled' && (
+                  {['BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod) && order.paymentStatus !== 'paid' && order.status !== 'cancelled' && (
                     <small className="text-danger align-self-center" data-testid="awaiting-bank-payment">Chờ khách thanh toán</small>
                   )}
 
@@ -356,7 +356,7 @@ function OrderManager() {
                     className="form-select form-select-sm"
                     style={{ width: '170px' }}
                     value={order.paymentStatus || 'unpaid'}
-                    disabled={['COD', 'BANK_DEMO'].includes(order.paymentMethod)}
+                    disabled={['COD', 'BANK_DEMO', 'BANK_SEPAY'].includes(order.paymentMethod)}
                     onChange={(e) => handleChangePaymentStatus(order, e.target.value)}
                   >
                     <option value="unpaid">Chưa thanh toán</option>
@@ -372,6 +372,11 @@ function OrderManager() {
                   {order.paymentMethod === 'BANK_DEMO' && (
                     <small className="text-muted d-block">
                       Cập nhật tự động từ ngân hàng demo; chỉ giao hàng sau khi đã thanh toán
+                    </small>
+                  )}
+                  {order.paymentMethod === 'BANK_SEPAY' && (
+                    <small className="text-muted d-block">
+                      Cập nhật tự động từ SePay/VietQR; chỉ giao hàng sau khi đã thanh toán
                     </small>
                   )}
                 </div>

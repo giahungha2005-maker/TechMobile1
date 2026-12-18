@@ -9,7 +9,7 @@ import OrderTimeline from '../../components/OrderTimeline'
 import OrderDevices from '../../components/OrderDevices'
 import { messageOf, runCommand } from '../../services/operations'
 import { formatDate } from '../../utils/variants'
-import { createBankDemoPayment, paymentMethodText } from '../../utils/payments'
+import { createBankDemoPayment, createSePayPayment, paymentMethodText } from '../../utils/payments'
 
 function OrderHistory() {
   const navigate = useNavigate()
@@ -40,7 +40,11 @@ function OrderHistory() {
   const handlePayNow = async (order) => {
     if (busy) return
     setBusy(true)
-    try { navigate(await createBankDemoPayment(order.id)) } catch (error) { showToast(messageOf(error), 'warning') } finally { setBusy(false) }
+    try {
+      navigate(order.paymentMethod === 'BANK_SEPAY'
+        ? await createSePayPayment(order.id)
+        : await createBankDemoPayment(order.id))
+    } catch (error) { showToast(messageOf(error), 'warning') } finally { setBusy(false) }
   }
 
   useEffect(() => {
@@ -343,6 +347,11 @@ function OrderHistory() {
                   {order.paymentMethod === 'BANK_DEMO' && order.paymentStatus !== 'paid' && order.status !== 'cancelled' && (
                     <button type="button" className="btn btn-sm btn-success mt-1" data-testid="pay-now" onClick={() => handlePayNow(order)} disabled={busy}>
                       Thanh toán ngay
+                    </button>
+                  )}
+                  {order.paymentMethod === 'BANK_SEPAY' && order.paymentStatus !== 'paid' && order.status !== 'cancelled' && (
+                    <button type="button" className="btn btn-sm btn-success mt-1" data-testid="pay-sepay-now" onClick={() => handlePayNow(order)} disabled={busy}>
+                      Mở mã QR thanh toán
                     </button>
                   )}
 
